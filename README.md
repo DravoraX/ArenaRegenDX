@@ -12,18 +12,18 @@ High-performance arena snapshot and restore for **Paper 1.21.8+** and **Folia 1.
 
 Capture a cuboid (a duel pit, a whole warzone, a practice map), then restore it after a match without tanking TPS.
 
-Exclusion zones let you keep a spawn (or any volume) in the middle of that cuboid **unrestored**. Typical setup: select the warzone, create the arena, wand-select the spawn island, `/ardx exclude add warzone spawn`. Gold dust is the area that will regen. Red dust is protected.
+Exclusion zones preserve areas such as a spawn island. Select and create the arena, then select the spawn and run `/ardx exclude add warzone spawn`. A solid gold outline marks the arena. Dashed coral outlines mark protected areas.
 
 ## Quick start
 
 ```text
 /ardx wand                         get the selection wand
 left-click / right-click           pos 1 (lime) and pos 2 (aqua)
-                                   gold + cyan dust shows the volume
+                                   a solid gold outline shows the selection
 /ardx create warzone               snapshot the selection
 /ardx wand                         select the spawn in the middle
 /ardx exclude add warzone spawn    that volume will never restore
-/ardx exclude show warzone         gold = regen, red = protected
+/ardx exclude show warzone         solid gold = arena, dashed coral = protected
 ... fight ...
 /ardx regen warzone                restore the warzone, leave spawn
 ```
@@ -35,14 +35,16 @@ Vertical column: `/ardx exclude cylinder warzone spawn 12`
 
 - Pre-parsed BlockData palette (no string parse per block)
 - NMS `Level.setBlock` when Paper CraftBukkit is present (Bukkit fallback otherwise)
-- Dirty-voxel tracking: after a match, restore only blocks that actually changed
-- Delta skip: identical blocks and air-to-air are not written
-- Millisecond tick budget so the server never spends a full tick inside restore
+- Dirty-voxel tracking for diagnostics. Built-in restores check the full arena and skip unchanged block data.
+- Resumable block and time budgets for chunk, layer and animated restores
 - Folia: multiple chunks per tick, each on its region thread
-- Tile entities via snapshot NBT (chests keep components / loot)
+- Tile entities use snapshot NBT by default, with a Bukkit fallback for supported tile types
 - Display entities (item / block / text) plus armor stands, frames, paintings
 - Physics off
-- `/ardx cancel` and a boss bar while restore runs
+- `/ardx cancel` during a restore, action-bar progress and one completion message per player
+- Exact chunk-section skips when a uniform snapshot section still matches the live world
+
+Reset countdowns and progress appear above the hotbar. Players in the arena and the operator who requested a successful restore receive one readiness message. Set `action-bar-progress: false` in `performance.yml` to hide progress.
 
 ## Commands
 
@@ -56,7 +58,7 @@ Main command: `/ardx` (aliases: `arenaregendx`, `arenaregen`, `sregen`, `sar`)
 | `/ardx exclude sphere <arena> <zone> [r]` | Sphere at your feet |
 | `/ardx exclude cylinder <arena> <zone> <r>` | Full-height cylinder |
 | `/ardx exclude show <arena>` | Dust preview |
-| `/ardx regen <name> [mode]` | Restore (skips exclusions; dirty voxels when tracked) |
+| `/ardx regen <name> [mode] [snapshotId]` | Restore the latest or a specific snapshot, preserving exclusions |
 | `/ardx cancel [name]` | Abort a running restore |
 | `/ardx setspawn <arena>` | Teleport players here on regen |
 | `/ardx preview <arena>` | Show bounds |
@@ -66,6 +68,12 @@ Main command: `/ardx` (aliases: `arenaregendx`, `arenaregen`, `sregen`, `sar`)
 ## Permissions
 
 `arenaregendx.*` (op). Individual nodes: `create`, `delete`, `save`, `load`, `regen`, `gui`, `wand`, `reload`, `debug`, `bypass`, `admin`.
+
+WorldEdit selections are available as a fallback when `prefer-worldedit-selection` is enabled in `config.yml`.
+
+## Snapshot compatibility
+
+New captures record the world UUID and arena origin. Existing version 1 snapshots can still be restored after validation. A snapshot with unrecognized block states, missing tile data or incompatible bounds is rejected before regeneration starts. If an older snapshot never captured its chest contents or other tile data, recover from a known-good world backup before taking a replacement snapshot.
 
 ## PlaceholderAPI
 
@@ -79,4 +87,8 @@ gradlew.bat jar
 
 Output: `build/libs/ArenaRegenDX-2.1.0.jar`
 
-Requires JDK 21+. Gradle will provision a toolchain if needed.
+Requires JDK 21. Run `gradlew.bat check` to verify both snapshot format versions and the three storage compression modes.
+
+### Measuring restores
+
+Run `gradlew.bat benchmarkJar` to build the optional benchmark fixture. Install it beside the main plugin on a disposable Paper or Folia server with a flat world. The fixture creates three generated arenas, runs warm and cold chunk trials, and checks blocks, a chest, a decoration and an exclusion after every restore. Use the `BENCH_RESULT` lines for elapsed times and region tick gaps. Stop the server when the fixture reports completion.

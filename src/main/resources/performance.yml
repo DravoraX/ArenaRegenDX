@@ -1,12 +1,12 @@
 # ArenaRegenDX — Performance
 # Defaults are tuned so a healthy 20 TPS Paper box never feels the restore.
 
-# Max block writes per tick at full TPS. Actual work also stops when the
-# millisecond budget is spent, whichever comes first.
+# Max block positions examined per batch at full TPS. The block loop also yields
+# when its time budget is spent.
 max-block-budget: 20000
 
-# Hard cap on restore time inside one tick (milliseconds). This is the
-# setting that keeps TPS stable on huge arenas. 6ms is ~12% of a tick.
+# Time budget for a block batch in milliseconds. Individual world operations,
+# tile writes and entity work may take longer.
 max-tick-millis: 6.0
 
 # Global restore speed multiplier (percent).
@@ -22,11 +22,11 @@ delta-skip: true
 # Default false so looted chests are refilled.
 skip-unchanged-tiles: false
 
-# Record broken/placed/exploded voxels and restore only those.
-# Empty set after restart still does a full restore (safe).
+# Record recently changed blocks for diagnostics. Built-in restores read the
+# full snapshot so they also correct changes that have no tracking event.
 dirty-tracking: true
 
-# If more than this fraction of the arena is dirty, do a full restore.
+# Fraction used to bound the tracked change set.
 dirty-full-threshold: 0.35
 
 # Use Paper NMS Level.setBlock (no neighbour physics). Falls back to Bukkit.
@@ -39,8 +39,8 @@ nbt-tiles: true
 # Paper stays at 1 regardless — serial is safer on a single scheduler.
 parallel-chunks: 4
 
-# Adventure boss bar while a restore is running.
-progress-bar: true
+# Show progress above the hotbar. Completion always uses one chat message.
+action-bar-progress: true
 
 tps-full: 19.5
 tps-throttle: 18.0
@@ -49,9 +49,8 @@ tps-crawl: 14.0
 # Chunks scanned per tick during snapshot capture.
 chunk-batch-size: 8
 
-async-snapshots: true
-async-compression: true
 queue-worker-threads: 2
 
 auto-match-regen: true
+# Minimum time between damage-triggered restores for the same arena.
 regen-countdown-seconds: 3

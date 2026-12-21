@@ -50,8 +50,7 @@ public final class TileNbt {
             return false;
         }
         try {
-            state.update(true, false);
-            return true;
+            return state.update(false, false);
         } catch (final Throwable t) {
             return false;
         }

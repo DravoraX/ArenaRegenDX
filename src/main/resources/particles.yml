@@ -7,12 +7,12 @@ border-particle: DUST
 corner-particle: DUST
 fill-particle: DUST
 
-# Higher = denser edges and wall grids. Nearby faces are filled fully.
+# Higher values place particles closer together along the outlines.
 border-density: 16
 
-# Refresh period. 8 ticks is smooth without packet spam.
+# Outline refresh period in ticks.
 refresh-interval-ticks: 8
 
 animated-borders: true
-# Only particles inside this radius of the player are drawn, so walls stay dense.
+# Only outline segments within this distance of the player are drawn.
 view-distance-blocks: 80.0

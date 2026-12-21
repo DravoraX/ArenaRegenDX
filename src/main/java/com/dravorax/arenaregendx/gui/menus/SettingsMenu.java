@@ -54,7 +54,7 @@ public final class SettingsMenu {
                 particles.enabled ? "<green>" : "<red>",
                 "region dust",
                 GuiHeads.DUST,
-                particles.enabled ? "on  ·  full wall overlay" : "off"));
+                particles.enabled ? "on  ·  outlines and corners" : "off"));
         inv.setItem(SLOT_RELOAD, GuiItems.named("<gold>", "reload yaml", GuiHeads.RELOAD,
                 "re-read all config files"));
         inv.setItem(SLOT_BACK, GuiItems.named("<gray>", "back", GuiHeads.BACK, "return to menu"));

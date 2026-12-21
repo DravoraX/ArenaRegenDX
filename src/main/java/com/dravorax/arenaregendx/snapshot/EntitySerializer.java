@@ -75,7 +75,7 @@ public final class EntitySerializer {
                     bout.toByteArray()
             );
         } catch (final IOException e) {
-            return null;
+            throw new IllegalStateException("Could not capture " + entity.getType(), e);
         }
     }
 
@@ -96,26 +96,21 @@ public final class EntitySerializer {
         }
         final Location loc = new Location(world, payload.x(), payload.y(), payload.z(),
                 payload.yaw(), payload.pitch());
-        final Entity entity;
-        try {
-            entity = world.spawn(loc, type.getEntityClass());
-        } catch (final Throwable t) {
+        final Class<? extends Entity> entityClass = type.getEntityClass();
+        if (entityClass == null) {
             return null;
         }
-        if (entity == null) {
-            return null;
-        }
+        final Entity entity = world.createEntity(loc, entityClass);
         final EntityHandler handler = handlerFor(entity);
-        if (handler != null) {
-            try {
-                final DataInputStream in = new DataInputStream(
-                        new java.io.ByteArrayInputStream(payload.payload()));
-                handler.read(in, entity);
-            } catch (final IOException ignored) {
-                // ByteArrayInputStream doesn't throw; defensive.
-            }
+        if (handler == null) {
+            return null;
         }
-        return entity;
+        try (final DataInputStream in = new DataInputStream(new java.io.ByteArrayInputStream(payload.payload()))) {
+            handler.read(in, entity);
+        } catch (final IOException e) {
+            throw new IllegalStateException("Could not decode " + payload.type(), e);
+        }
+        return entity.spawnAt(loc) ? entity : null;
     }
 
     // -----------------------------------------------------------------------
@@ -135,6 +130,10 @@ public final class EntitySerializer {
         if (e instanceof BlockDisplay) return BLOCK_DISPLAY;
         if (e instanceof TextDisplay) return TEXT_DISPLAY;
         return null;
+    }
+
+    public static boolean supports(@NotNull final Entity entity) {
+        return handlerFor(entity) != null;
     }
 
     // -----------------------------------------------------------------------

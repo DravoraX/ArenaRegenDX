@@ -100,7 +100,7 @@ public final class ArenaRegenDXPlugin extends JavaPlugin {
 
         // ---- Phase 6b: Dirty-voxel tracker (bind after arenas exist). ----
         this.changeTracker = new ChangeTracker();
-        this.changeTracker.bind(arenaManager::findContaining);
+        this.changeTracker.bind(arenaManager::findContainingAll);
         applyRuntimeSettings();
 
         // ---- Phase 7: Regeneration engine (depends on snapshots + TPS + arenas). ----
@@ -122,7 +122,7 @@ public final class ArenaRegenDXPlugin extends JavaPlugin {
 
         // ---- Phase 10: Async load of arenas & snapshots. ----
         snapshotManager.initializeAsync();
-        arenaManager.initializeAsync();
+        arenaManager.initialize();
 
         // ---- Phase 11: Register event listeners. ----
         registerListeners();

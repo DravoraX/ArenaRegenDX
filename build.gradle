@@ -14,7 +14,9 @@ plugins {
 
 group = 'com.dravorax.arenaregendx'
 version = '2.1.0'
-archivesBaseName = 'ArenaRegenDX'
+base {
+    archivesName = 'ArenaRegenDX'
+}
 
 java {
     toolchain {
@@ -37,10 +39,7 @@ repositories {
     maven {
         name = 'papi-repo'
         url = 'https://repo.extendedclip.com/content/repositories/placeholderapi/'
-    }
-    maven {
-        name = 'sk89q-repo'
-        url = 'https://maven.enginehub.org/repo/'
+        content { includeGroup 'me.clip' }
     }
     maven {
         name = 'sonatype'
@@ -54,9 +53,40 @@ dependencies {
     compileOnly 'net.kyori:adventure-text-minimessage:4.17.0'
     compileOnly 'net.kyori:adventure-text-serializer-legacy:4.17.0'
     compileOnly('me.clip:placeholderapi:2.11.6') { transitive = false }
-    compileOnly('com.sk89q.worldedit:worldedit-bukkit:7.3.6') { transitive = false }
-    compileOnly('com.sk89q.worldguard:worldguard-bukkit:7.0.12') { transitive = false }
     compileOnly 'org.jetbrains:annotations:24.1.0'
+}
+
+configurations.testImplementation.extendsFrom(configurations.compileOnly)
+
+sourceSets {
+    benchmark {
+        compileClasspath += sourceSets.main.output
+    }
+}
+
+configurations.benchmarkImplementation.extendsFrom(configurations.compileOnly)
+
+tasks.register('benchmarkJar', Jar) {
+    group = 'verification'
+    dependsOn tasks.named('benchmarkClasses')
+    archiveClassifier = 'benchmark'
+    from sourceSets.benchmark.output
+}
+
+tasks.named('test') {
+    exclude '**/SnapshotCodecTest.class'
+}
+
+tasks.register('verifySnapshotCodec', JavaExec) {
+    group = 'verification'
+    dependsOn testClasses
+    classpath = sourceSets.test.output + sourceSets.test.compileClasspath
+    mainClass = 'com.dravorax.arenaregendx.snapshot.SnapshotCodecTest'
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('verifySnapshotCodec')
 }
 
 processResources {
@@ -66,7 +96,6 @@ processResources {
 }
 
 jar {
-    archiveFileName = "${archivesBaseName}-${version}.jar"
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
 
@@ -95,7 +124,7 @@ publishing {
         maven(MavenPublication) {
             from components.java
             groupId = project.group
-            artifactId = archivesBaseName
+            artifactId = base.archivesName.get()
             version = project.version
         }
     }

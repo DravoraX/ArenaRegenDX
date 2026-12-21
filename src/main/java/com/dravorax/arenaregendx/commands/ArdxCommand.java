@@ -60,7 +60,7 @@ public final class ArdxCommand implements TabExecutor {
     /** sender uuid/name → arena pending confirm-delete (expires in 20s). */
     private final Map<String, PendingDelete> pendingDeletes = new ConcurrentHashMap<>();
 
-    private record PendingDelete(@NotNull String arena, long expiresAt) {}
+    private record PendingDelete(@NotNull Arena arena, long expiresAt) {}
 
     public ArdxCommand(@NotNull final ArenaRegenDXPlugin plugin,
                        @NotNull final ArenaManager arenaManager,
@@ -126,7 +126,7 @@ public final class ArdxCommand implements TabExecutor {
         final String name = ColorUtil.sanitizeName(args[1]);
         final Selection wand = selectionManager.getSelection(player);
         Selection sel = (wand != null && wand.isComplete()) ? wand : null;
-        if (sel == null) {
+        if (sel == null && configManager.general().preferWorldEditSelection) {
             sel = com.dravorax.arenaregendx.hooks.worldedit.WorldEditHook.getSelection(player);
         }
         if (sel == null || !sel.isComplete()) {
@@ -165,15 +165,10 @@ public final class ArdxCommand implements TabExecutor {
             selectionManager.clear(player);
             playSound(player, "BLOCK_NOTE_BLOCK_PLING");
             msg(sender, "<dark_gray>» <gold>Capturing snapshot...");
-            snapshotManager.saveSnapshot(name, world, min, max).thenAccept(meta -> {
-                arena.onSnapshotSaved(meta.snapshotId());
-                arenaManager.saveArena(arena);
+            arenaManager.captureSnapshot(arena).thenAccept(meta -> {
                 msg(sender, "<dark_gray>» <green>Snapshot saved <dark_gray>(<yellow>#"
                         + meta.snapshotId() + "<dark_gray>, <yellow>" + meta.blockCount() + " blocks<dark_gray>).");
                 msg(sender, "<dark_gray>» Protect spawn with <gold>/ardx exclude add " + name + " spawn");
-                if (finalAutoReset > 0) {
-                    autoResetManager.startCountdown(arena);
-                }
             }).exceptionally(t -> {
                 msg(sender, "<red>Auto-save failed: <yellow>" + t.getMessage());
                 plugin.getSLF4JLogger().error("Auto-save failed for {}", name, t);
@@ -199,7 +194,8 @@ public final class ArdxCommand implements TabExecutor {
             return true;
         }
         final String action = args[1].toLowerCase(Locale.ROOT);
-        return switch (action) {
+        try {
+            return switch (action) {
             case "add" -> excludeAddCuboid(sender, args);
             case "sphere" -> excludeSphere(sender, args);
             case "cylinder" -> excludeCylinder(sender, args);
@@ -215,7 +211,11 @@ public final class ArdxCommand implements TabExecutor {
                 msg(sender, "<red>Unknown exclude action. Use add, sphere, cylinder, remove, list, show.");
                 yield true;
             }
-        };
+            };
+        } catch (final IllegalArgumentException | IllegalStateException error) {
+            msg(sender, "<red>" + error.getMessage());
+            return true;
+        }
     }
 
     private boolean excludeAddCuboid(@NotNull final CommandSender sender, @NotNull final String[] args) {
@@ -232,7 +232,7 @@ public final class ArdxCommand implements TabExecutor {
         if (arena == null) return true;
         final Selection wand = selectionManager.getSelection(player);
         Selection sel = (wand != null && wand.isComplete()) ? wand : null;
-        if (sel == null) {
+        if (sel == null && configManager.general().preferWorldEditSelection) {
             sel = com.dravorax.arenaregendx.hooks.worldedit.WorldEditHook.getSelection(player);
         }
         if (sel == null || !sel.isComplete()) {
@@ -248,8 +248,7 @@ public final class ArdxCommand implements TabExecutor {
         }
         final String zoneName = ColorUtil.sanitizeName(args[3]);
         final ExclusionZone zone = ExclusionZone.cuboid(zoneName, min, max);
-        arena.addExclusion(zone);
-        arenaManager.saveArena(arena);
+        arenaManager.addExclusion(arena, zone);
         plugin.selectionVisualizer().showArenaPreview(player, arena);
         selectionManager.clear(player);
         msg(sender, "<dark_gray>» <green>Exclusion <yellow>" + zone + " <green>added to <yellow>" + arena.name());
@@ -279,8 +278,7 @@ public final class ArdxCommand implements TabExecutor {
         }
         final String zoneName = ColorUtil.sanitizeName(args[3]);
         final ExclusionZone zone = ExclusionZone.sphere(zoneName, player.getLocation(), radius);
-        arena.addExclusion(zone);
-        arenaManager.saveArena(arena);
+        arenaManager.addExclusion(arena, zone);
         plugin.selectionVisualizer().showArenaPreview(player, arena);
         msg(sender, "<dark_gray>» <green>Sphere exclusion <yellow>" + zone + " <green>added.");
         return true;
@@ -307,8 +305,7 @@ public final class ArdxCommand implements TabExecutor {
         final String zoneName = ColorUtil.sanitizeName(args[3]);
         final ExclusionZone zone = ExclusionZone.cylinder(zoneName, player.getLocation(), radius,
                 arena.originY(), arena.originY() + arena.sizeY() - 1);
-        arena.addExclusion(zone);
-        arenaManager.saveArena(arena);
+        arenaManager.addExclusion(arena, zone);
         plugin.selectionVisualizer().showArenaPreview(player, arena);
         msg(sender, "<dark_gray>» <green>Cylinder exclusion <yellow>" + zone + " <green>added.");
         return true;
@@ -321,8 +318,7 @@ public final class ArdxCommand implements TabExecutor {
         }
         final Arena arena = requireArena(sender, args[2]);
         if (arena == null) return true;
-        if (arena.removeExclusion(args[3])) {
-            arenaManager.saveArena(arena);
+        if (arenaManager.removeExclusion(arena, args[3])) {
             msg(sender, "<dark_gray>» <green>Removed exclusion <yellow>" + args[3]);
             if (sender instanceof Player p) plugin.selectionVisualizer().showArenaPreview(p, arena);
         } else {
@@ -361,7 +357,7 @@ public final class ArdxCommand implements TabExecutor {
         final Arena arena = requireArena(sender, args[2]);
         if (arena == null) return true;
         plugin.selectionVisualizer().showArenaPreview(player, arena);
-        msg(sender, "<dark_gray>» <gold>Gold dust <gray>= arena (will regen)  <red>red dust <gray>= excluded (won't regen)");
+        msg(sender, "<gold>Solid gold <gray>marks the arena. <red>Dashed coral <gray>marks protected areas.");
         return true;
     }
 
@@ -415,7 +411,8 @@ public final class ArdxCommand implements TabExecutor {
             return true;
         }
         final String name = ColorUtil.sanitizeName(args[1]);
-        if (arenaManager.getArena(name) == null) {
+        final Arena arena = arenaManager.getArena(name);
+        if (arena == null) {
             msg(sender, "<red>Arena not found: <yellow>" + name);
             return true;
         }
@@ -423,21 +420,24 @@ public final class ArdxCommand implements TabExecutor {
         final String key = sender instanceof Player p ? p.getUniqueId().toString() : "console";
         if (!confirmed) {
             pendingDeletes.entrySet().removeIf(e -> e.getValue().expiresAt() < System.currentTimeMillis());
-            pendingDeletes.put(key, new PendingDelete(name, System.currentTimeMillis() + 20_000L));
+            pendingDeletes.put(key, new PendingDelete(arena, System.currentTimeMillis() + 20_000L));
             msg(sender, "<red>This permanently deletes <yellow>" + name + " <red>and all snapshots.");
             msg(sender, "<gray>Type <gold>/ardx delete " + name + " confirm <gray>within 20s to proceed.");
             return true;
         }
         final PendingDelete pending = pendingDeletes.remove(key);
-        if (pending == null || !pending.arena.equalsIgnoreCase(name) || pending.expiresAt < System.currentTimeMillis()) {
+        if (pending == null || pending.arena != arena || pending.expiresAt < System.currentTimeMillis()) {
             msg(sender, "<red>Confirmation expired. Run <gold>/ardx delete " + name + " <red>again first.");
             return true;
         }
-        if (arenaManager.deleteArena(name)) {
-            msg(sender, "<dark_gray>» <gold>Arena <yellow>" + name + " <red>deleted.");
-        } else {
-            msg(sender, "<red>Arena not found: <yellow>" + name);
-        }
+        plugin.scheduler().runAsync(() -> {
+            try {
+                if (arenaManager.deleteArena(arena)) msg(sender, "<gold>Arena <yellow>" + name + " <red>deleted.");
+                else msg(sender, "<red>Arena not found: <yellow>" + name);
+            } catch (final RuntimeException error) {
+                msg(sender, "<red>Delete failed: <yellow>" + error.getMessage());
+            }
+        });
         return true;
     }
 
@@ -463,12 +463,14 @@ public final class ArdxCommand implements TabExecutor {
             msg(sender, "<red>Usage: <gold>/ardx rename <old> <new>");
             return true;
         }
-        try {
-            arenaManager.renameArena(ColorUtil.sanitizeName(args[1]), ColorUtil.sanitizeName(args[2]));
-            msg(sender, "<dark_gray>» <green>Renamed <yellow>" + args[1] + " <green>to <yellow>" + args[2]);
-        } catch (final IllegalArgumentException e) {
-            msg(sender, "<red>" + e.getMessage());
-        }
+        plugin.scheduler().runAsync(() -> {
+            try {
+                arenaManager.renameArena(ColorUtil.sanitizeName(args[1]), ColorUtil.sanitizeName(args[2]));
+                msg(sender, "<green>Renamed <yellow>" + args[1] + " <green>to <yellow>" + args[2]);
+            } catch (final RuntimeException error) {
+                msg(sender, "<red>Rename failed: <yellow>" + error.getMessage());
+            }
+        });
         return true;
     }
 
@@ -480,43 +482,14 @@ public final class ArdxCommand implements TabExecutor {
         }
         final Arena arena = requireArena(sender, args[1]);
         if (arena == null) return true;
-        if (regenManager.isRegenerating(arena.name())
-                || arena.status() == ArenaStatus.REGENERATING
-                || arena.status() == ArenaStatus.SAVING) {
-            msg(sender, "<red>Cannot save while the arena is regenerating or already saving.");
-            return true;
-        }
-        final World world = Bukkit.getWorld(arena.worldName());
-        if (world == null) {
-            msg(sender, "<red>World not loaded: <yellow>" + arena.worldName());
-            return true;
-        }
-        final Location min = new Location(world, arena.originX(), arena.originY(), arena.originZ());
-        final Location max = new Location(world,
-                arena.originX() + arena.sizeX() - 1,
-                arena.originY() + arena.sizeY() - 1,
-                arena.originZ() + arena.sizeZ() - 1);
-        arena.setStatus(ArenaStatus.SAVING);
         msg(sender, "<dark_gray>» <gold>Saving <yellow>" + arena.name() + "<gold>...");
         final long start = System.currentTimeMillis();
-        snapshotManager.saveSnapshot(arena.name(), world, min, max).thenAccept(meta -> {
-            plugin.scheduler().runGlobal(() -> {
-                if (arenaManager.getArena(arena.name()) == null) return;
-                arena.onSnapshotSaved(meta.snapshotId());
-                arena.setStatus(ArenaStatus.READY);
-                arenaManager.saveArena(arena);
-            });
+        arenaManager.captureSnapshot(arena).thenAccept(meta -> {
             msg(sender, "<dark_gray>» <green>Saved <dark_gray>(<yellow>#" + meta.snapshotId()
                     + "<dark_gray>, <yellow>" + meta.blockCount() + " blocks<dark_gray>, <yellow>"
                     + humanSize(meta.fileSize()) + "<dark_gray>, <yellow>"
                     + (System.currentTimeMillis() - start) + "ms<dark_gray>).");
-            snapshotManager.pruneOldSnapshots(arena.name());
         }).exceptionally(t -> {
-            plugin.scheduler().runGlobal(() -> {
-                if (arenaManager.getArena(arena.name()) != null) {
-                    arena.setStatus(ArenaStatus.ERROR);
-                }
-            });
             msg(sender, "<red>Save failed: <yellow>" + t.getMessage());
             plugin.getSLF4JLogger().error("Snapshot save failed for {}", arena.name(), t);
             return null;
@@ -551,7 +524,7 @@ public final class ArdxCommand implements TabExecutor {
         snapshotManager.loadSnapshot(arena.name(), snapshotId).thenAccept(s -> {
             s.resolvePalette();
             msg(sender, "<dark_gray>» <green>Loaded <yellow>" + s.blockCount()
-                    + " <green>blocks. Restore with <gold>/ardx regen " + arena.name());
+                    + " <green>blocks. Restore this version with <gold>/ardx regen " + arena.name() + " INSTANT " + snapshotId);
         }).exceptionally(t -> {
             msg(sender, "<red>Load failed: <yellow>" + t.getMessage());
             return null;
@@ -562,7 +535,7 @@ public final class ArdxCommand implements TabExecutor {
     private boolean handleRegen(@NotNull final CommandSender sender, @NotNull final String[] args) {
         if (!checkPerm(sender, "arenaregendx.regen")) return true;
         if (args.length < 2) {
-            msg(sender, "<red>Usage: <gold>/ardx regen <name> [mode]");
+            msg(sender, "<red>Usage: <gold>/ardx regen <name> [mode] [snapshotId]");
             return true;
         }
         final String name = ColorUtil.sanitizeName(args[1]);
@@ -578,13 +551,15 @@ public final class ArdxCommand implements TabExecutor {
             mode = RegenMode.INSTANT;
         }
         final boolean safe = !sender.hasPermission("arenaregendx.bypass");
-        msg(sender, "<dark_gray>» <gold>Restoring <yellow>" + name
-                + " <dark_gray>(<yellow>" + mode.name() + "<dark_gray>)...");
-        regenManager.regen(name, mode, safe).thenAccept(task -> {
-            msg(sender, "<dark_gray>» <green>Done. <yellow>" + task.blocksApplied()
-                    + " <green>written, <yellow>" + task.blocksSkipped()
-                    + " <green>skipped, <yellow>" + task.blocksExcluded() + " <green>excluded.");
-        }).exceptionally(t -> {
+        final long selectedId;
+        try {
+            selectedId = args.length >= 4 ? Long.parseLong(args[3]) : 0L;
+            if (args.length >= 4 && selectedId <= 0) throw new NumberFormatException();
+        } catch (final NumberFormatException e) {
+            msg(sender, "<red>Snapshot ID must be a positive integer.");
+            return true;
+        }
+        regenManager.regenSnapshot(name, mode, safe, selectedId, sender).exceptionally(t -> {
             msg(sender, "<red>Regen failed: <yellow>" + t.getMessage());
             return null;
         });
@@ -649,7 +624,7 @@ public final class ArdxCommand implements TabExecutor {
         player.getInventory().addItem(wand);
         msg(sender, "<dark_gray>» <gold>Selection wand given.");
         msg(sender, "<gray>Left click = pos 1 (lime dust). Right click = pos 2 (aqua dust).");
-        msg(sender, "<gray>Complete box = gold dust outline + cyan faces.");
+        msg(sender, "<gray>The solid gold outline marks your selection.");
         playSound(player, "ITEM_ARMOR_EQUIP_GOLD");
         return true;
     }

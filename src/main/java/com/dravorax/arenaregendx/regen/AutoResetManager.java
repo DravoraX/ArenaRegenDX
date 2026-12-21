@@ -11,11 +11,11 @@ import com.dravorax.arenaregendx.arena.ArenaManager;
 import com.dravorax.arenaregendx.scheduler.SchedulerAdapter;
 import com.dravorax.arenaregendx.util.ColorUtil;
 import net.kyori.adventure.text.Component;
-import org.bukkit.Bukkit;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Manages per-arena auto-reset countdown timers.
@@ -37,8 +37,15 @@ public final class AutoResetManager {
     private final RegenManager regenManager;
     private final SchedulerAdapter scheduler;
 
-    /** Per-arena remaining seconds until reset. */
-    private final ConcurrentMap<String, Long> countdowns = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Countdown> countdowns = new ConcurrentHashMap<>();
+
+    private record Countdown(Arena arena, long deadline, long announced, boolean resetting) {
+        long secondsRemaining() {
+            if (resetting) return 0;
+            final long nanos = Math.max(0, deadline - System.nanoTime());
+            return TimeUnit.NANOSECONDS.toSeconds(nanos + 999_999_999L);
+        }
+    }
 
     /** The repeating driver task. */
     private com.dravorax.arenaregendx.scheduler.TaskHandle driver;
@@ -79,24 +86,21 @@ public final class AutoResetManager {
         if (countdowns.isEmpty()) return;
         for (final var entry : countdowns.entrySet()) {
             final String arenaName = entry.getKey();
-            long remaining = entry.getValue();
-            if (remaining <= 0) {
+            final Countdown timer = entry.getValue();
+            if (timer.resetting()) continue;
+            final long remaining = timer.secondsRemaining();
+            if (remaining == timer.announced() && remaining > 0) continue;
+            final Countdown updated = new Countdown(timer.arena(), timer.deadline(), remaining, remaining == 0);
+            if (!countdowns.replace(arenaName, timer, updated)) continue;
+            if (remaining == 0) {
+                triggerAutoRegen(updated);
                 continue;
             }
-            remaining--;
-            countdowns.put(arenaName, remaining);
-
-            // Check if we hit a broadcast threshold.
             for (final long threshold : BROADCAST_THRESHOLDS) {
-                if (remaining == threshold) {
-                    broadcastCountdown(arenaName, threshold);
+                if (remaining <= threshold && timer.announced() > threshold) {
+                    broadcastCountdown(arenaName, remaining);
                     break;
                 }
-            }
-
-            // At zero, trigger regeneration and reset the timer.
-            if (remaining <= 0) {
-                triggerAutoRegen(arenaName);
             }
         }
     }
@@ -107,11 +111,17 @@ public final class AutoResetManager {
      * @param arena the arena.
      */
     public void startCountdown(@NotNull final Arena arena) {
-        if (arena.autoResetInterval() > 0) {
-            countdowns.put(arena.name(), (long) arena.autoResetInterval());
+        if (arena.autoResetInterval() > 0 && arena.latestSnapshotId() > 0
+                && arenaManager.getArena(arena.name()) == arena) {
+            countdowns.put(arena.name(), newCountdown(arena));
             plugin.getSLF4JLogger().info("Auto-reset timer started for '{}' ({} sec).",
                     arena.name(), arena.autoResetInterval());
         }
+    }
+
+    private static Countdown newCountdown(final Arena arena) {
+        final long seconds = arena.autoResetInterval();
+        return new Countdown(arena, System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds), seconds + 1, false);
     }
 
     /**
@@ -130,7 +140,8 @@ public final class AutoResetManager {
      * @return remaining seconds, or -1 if no active countdown.
      */
     public long getRemaining(@NotNull final String arenaName) {
-        return countdowns.getOrDefault(arenaName, -1L);
+        final Countdown timer = countdowns.get(arenaName);
+        return timer == null ? -1L : timer.secondsRemaining();
     }
 
     /**
@@ -140,52 +151,37 @@ public final class AutoResetManager {
         final Arena arena = arenaManager.getArena(arenaName);
         if (arena == null) return;
         final String timeStr = formatTime(seconds);
-        final Component msg = ColorUtil.mini(
-                "<gold>⚠ <yellow>" + arenaName + " <gold>will be reset in <red>" + timeStr + "<gold>!");
-        arenaManager.forEachPlayerInArena(arena, player -> {
-            player.sendMessage(msg);
-            player.sendActionBar(ColorUtil.mini("<red>" + timeStr + " <dark_gray>until reset"));
-        });
+        if (plugin.configManager().performance().actionBarProgress) {
+            final Component msg = ColorUtil.mini("<gold>" + arenaName + " <dark_gray> · <white>Reset in " + timeStr);
+            arenaManager.forEachPlayerInArena(arena, player -> player.sendActionBar(msg));
+        }
         plugin.getSLF4JLogger().info("[AutoReset] {} will reset in {}.", arenaName, timeStr);
     }
 
     /**
      * Trigger auto-regeneration and reset the countdown.
      */
-    private void triggerAutoRegen(@NotNull final String arenaName) {
-        final Arena arena = arenaManager.getArena(arenaName);
-        if (arena == null) {
-            countdowns.remove(arenaName);
-            return;
-        }
-        if (arena.latestSnapshotId() <= 0) {
-            plugin.getSLF4JLogger().warn("[AutoReset] '{}' has no snapshot — skipping reset.", arenaName);
-            // Restart the countdown for the next cycle.
-            startCountdown(arena);
+    private void triggerAutoRegen(@NotNull final Countdown timer) {
+        final Arena arena = timer.arena();
+        final String arenaName = arena.name();
+        if (arenaManager.getArena(arenaName) != arena || arena.latestSnapshotId() <= 0
+                || arena.autoResetInterval() <= 0) {
+            countdowns.remove(arenaName, timer);
             return;
         }
         plugin.getSLF4JLogger().info("[AutoReset] Triggering regeneration for '{}'.", arenaName);
-        // Broadcast "resetting now" message.
-        final Component msg = ColorUtil.mini(
-                "<gold>⚠ <yellow>" + arenaName + " <red>is now regenerating<gold>...");
-        arenaManager.forEachPlayerInArena(arena, player -> player.sendMessage(msg));
         // Trigger regen (will teleport players to spawn first).
-        // When dirty-tracking is enabled, restore only changed voxels for speed;
-        // otherwise do a full snapshot restore.
         final RegenMode mode = arena.asyncRegen()
                 ? RegenMode.LAYER_BY_LAYER
                 : RegenMode.INSTANT;
-        final boolean allowDirty = plugin.configManager().performance().dirtyTracking;
-        regenManager.regen(arenaName, mode, true, allowDirty)
+        regenManager.regen(arenaName, mode, true)
                 .whenComplete((task, err) -> {
-                    if (err == null) {
-                        // Restart the countdown for the next cycle.
-                        startCountdown(arena);
-                    } else {
+                    if (err != null) {
                         plugin.getSLF4JLogger().warn("[AutoReset] Regen failed for '{}': {}",
                                 arenaName, err.getMessage());
-                        // Restart anyway so it tries again next cycle.
-                        startCountdown(arena);
+                    }
+                    if (arena.autoResetInterval() > 0 && arenaManager.getArena(arenaName) == arena) {
+                        countdowns.replace(arenaName, timer, newCountdown(arena));
                     }
                 });
     }

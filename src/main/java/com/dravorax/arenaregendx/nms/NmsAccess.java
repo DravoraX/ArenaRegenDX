@@ -18,9 +18,9 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
-import java.lang.invoke.MethodType;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.util.zip.GZIPInputStream;
 
 /**
  * Reflective Paper/NMS bridge. Resolved once, then used as near-direct calls.
@@ -48,7 +48,6 @@ public final class NmsAccess {
     private static final Method LOAD_NBT;
     private static final Method NBT_IO_WRITE;
     private static final Method NBT_IO_READ;
-    private static final Class<?> COMPOUND_TAG;
 
     static {
         MethodHandle getHandle = null;
@@ -89,18 +88,19 @@ public final class NmsAccess {
 
             try {
                 final Class<?> craftBes = Class.forName("org.bukkit.craftbukkit.block.CraftBlockEntityState");
+                compoundTag = load("net.minecraft.nbt.CompoundTag");
+                final Class<?> nbtIo = load("net.minecraft.nbt.NbtIo");
                 getSnapshotNbt = findNoArg(craftBes, "getSnapshotNBT", "getSnapshotNbt");
-                loadNbt = findLoad(craftBes);
-            } catch (final ClassNotFoundException ignored) {
+                loadNbt = craftBes.getMethod("loadData", compoundTag);
+                nbtWrite = nbtIo.getMethod("write", compoundTag, java.io.DataOutput.class);
+                nbtRead = nbtIo.getMethod("read", java.io.DataInput.class);
+            } catch (final ReflectiveOperationException ignored) {
+                // Block writes can still use NMS when tile snapshot support is unavailable.
             }
 
-            compoundTag = load("net.minecraft.nbt.CompoundTag");
-            final Class<?> nbtIo = load("net.minecraft.nbt.NbtIo");
-            nbtWrite = findNbtWrite(nbtIo, compoundTag);
-            nbtRead = findNbtRead(nbtIo, compoundTag);
-
             ok = true;
-            status = getSnapshotNbt != null ? "nms+nbt" : "nms-blocks";
+            status = getSnapshotNbt != null && loadNbt != null && nbtWrite != null && nbtRead != null
+                    ? "nms+nbt" : "nms-blocks";
         } catch (final Throwable t) {
             status = "bukkit-fallback (" + t.getClass().getSimpleName() + ")";
         }
@@ -112,7 +112,6 @@ public final class NmsAccess {
         LOAD_NBT = loadNbt;
         NBT_IO_WRITE = nbtWrite;
         NBT_IO_READ = nbtRead;
-        COMPOUND_TAG = compoundTag;
         AVAILABLE = ok;
         STATUS = status;
     }
@@ -147,14 +146,12 @@ public final class NmsAccess {
         try {
             final Object level = GET_HANDLE.invoke(world);
             final Object pos = BLOCK_POS_CTOR.newInstance(x, y, z);
-            SET_BLOCK.invoke(level, pos, nmsState, FLAGS_NO_PHYSICS);
-            return true;
+            return (boolean) SET_BLOCK.invoke(level, pos, nmsState, FLAGS_NO_PHYSICS);
         } catch (final Throwable t) {
             try {
                 final Object level = GET_HANDLE.invoke(world);
                 final Object pos = BLOCK_POS_CTOR.newInstance(x, y, z);
-                SET_BLOCK.invoke(level, pos, nmsState, 2 | 16);
-                return true;
+                return (boolean) SET_BLOCK.invoke(level, pos, nmsState, 2 | 16);
             } catch (final Throwable t2) {
                 return false;
             }
@@ -188,11 +185,7 @@ public final class NmsAccess {
         try {
             final ByteArrayOutputStream bout = new ByteArrayOutputStream(256);
             final DataOutputStream out = new DataOutputStream(bout);
-            if (NBT_IO_WRITE.getParameterCount() == 2) {
-                NBT_IO_WRITE.invoke(null, tag, out);
-            } else {
-                NBT_IO_WRITE.invoke(null, out, tag);
-            }
+            NBT_IO_WRITE.invoke(null, tag, out);
             out.flush();
             return bout.toByteArray();
         } catch (final Throwable t) {
@@ -201,8 +194,9 @@ public final class NmsAccess {
     }
 
     private static @Nullable Object readTag(final byte @NotNull [] bytes) {
-        try {
-            final DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes));
+        final boolean legacyGzip = bytes.length >= 2 && bytes[0] == 0x1f && (bytes[1] & 0xff) == 0x8b;
+        final ByteArrayInputStream source = new ByteArrayInputStream(bytes);
+        try (final DataInputStream in = new DataInputStream(legacyGzip ? new GZIPInputStream(source) : source)) {
             return NBT_IO_READ.invoke(null, in);
         } catch (final Throwable t) {
             return null;
@@ -246,46 +240,4 @@ public final class NmsAccess {
         return null;
     }
 
-    private static @Nullable Method findLoad(@NotNull final Class<?> owner) {
-        for (final String name : new String[]{"load", "loadData", "setFromNbt", "applySnapshotNBT"}) {
-            for (final Method m : owner.getMethods()) {
-                if (!m.getName().equals(name)) continue;
-                if (m.getParameterCount() == 1) {
-                    m.setAccessible(true);
-                    return m;
-                }
-            }
-        }
-        return null;
-    }
-
-    private static @Nullable Method findNbtWrite(@NotNull final Class<?> nbtIo, @NotNull final Class<?> compound) {
-        for (final Method m : nbtIo.getMethods()) {
-            if (!m.getName().equals("write") && !m.getName().equals("writeCompressed")) continue;
-            final Class<?>[] p = m.getParameterTypes();
-            if (p.length == 2 && (p[0] == compound || p[1] == compound)) {
-                m.setAccessible(true);
-                return m;
-            }
-        }
-        return null;
-    }
-
-    private static @Nullable Method findNbtRead(@NotNull final Class<?> nbtIo, @NotNull final Class<?> compound) {
-        for (final Method m : nbtIo.getMethods()) {
-            if (!m.getName().equals("read") && !m.getName().equals("readCompressed")) continue;
-            if (m.getParameterCount() == 1 && m.getReturnType() == compound) {
-                m.setAccessible(true);
-                return m;
-            }
-        }
-        try {
-            return nbtIo.getMethod("read", java.io.DataInput.class);
-        } catch (final NoSuchMethodException e) {
-            return null;
-        }
-    }
-
-    @SuppressWarnings("unused")
-    private static final MethodType MT = MethodType.methodType(Object.class);
 }

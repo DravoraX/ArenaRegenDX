@@ -37,8 +37,7 @@ public final class WorldGuardHook {
     public static void enable(@NotNull final ArenaRegenDXPlugin plugin,
                               @NotNull final ArenaManager arenaManager) {
         enabled = true;
-        plugin.getSLF4JLogger().info("WorldGuard hook ready. Arena regions can be protected via "
-                + "the WorldGuard API (see developer docs).");
+        plugin.getSLF4JLogger().info("WorldGuard detected. ArenaRegenDX does not automatically create protected regions.");
     }
 
     /**
@@ -62,20 +61,18 @@ public final class WorldGuardHook {
             final Object container = platform.getClass().getMethod("getRegionContainer").invoke(platform);
             final Class<?> bukkitAdapter = Class.forName("com.sk89q.worldedit.bukkit.BukkitAdapter");
             final Object weWorld = bukkitAdapter.getMethod("adapt", org.bukkit.World.class).invoke(null, world);
-            final Object regionManager = container.getClass().getMethod("get", weWorld.getClass().getInterfaces()[0])
+            final Object regionManager = container.getClass().getMethod("get", Class.forName("com.sk89q.worldedit.world.World"))
                     .invoke(container, weWorld);
             if (regionManager == null) return false;
 
             // Build the cuboid region.
             final Class<?> blockVec3 = Class.forName("com.sk89q.worldedit.math.BlockVector3");
-            final Object min = blockVec3.getMethod("at", double.class, double.class, double.class)
-                    .invoke(null, (double) arena.originX(), (double) arena.originY(), (double) arena.originZ());
-            final Object max = blockVec3.getMethod("at", double.class, double.class, double.class)
-                    .invoke(null, (double) (arena.originX() + arena.sizeX() - 1),
-                            (double) (arena.originY() + arena.sizeY() - 1),
-                            (double) (arena.originZ() + arena.sizeZ() - 1));
+            final var vector = blockVec3.getMethod("at", int.class, int.class, int.class);
+            final Object min = vector.invoke(null, arena.originX(), arena.originY(), arena.originZ());
+            final Object max = vector.invoke(null, arena.originX() + arena.sizeX() - 1,
+                    arena.originY() + arena.sizeY() - 1, arena.originZ() + arena.sizeZ() - 1);
             final Class<?> protectedCuboid = Class.forName("com.sk89q.worldguard.protection.regions.ProtectedCuboidRegion");
-            final Object region = protectedCuboid.getConstructor(String.class, min.getClass(), max.getClass())
+            final Object region = protectedCuboid.getConstructor(String.class, blockVec3, blockVec3)
                     .newInstance("ardx_" + arena.name(), min, max);
 
             regionManager.getClass().getMethod("addRegion",

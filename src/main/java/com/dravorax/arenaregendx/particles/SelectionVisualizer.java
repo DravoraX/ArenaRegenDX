@@ -17,40 +17,32 @@ import com.dravorax.arenaregendx.scheduler.TaskHandle;
 import org.bukkit.Color;
 import org.bukkit.Location;
 import org.bukkit.Particle;
-import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
+import java.util.HashSet;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * Per-player dust overlay of wand selections, arena bounds, and exclusions.
- * Nearby walls are drawn as a full face grid; distant faces are culled so
- * the local volume still looks solid.
- */
+/** Private wand and arena outlines. The solid arena and dashed exclusions have separate packet budgets. */
 public final class SelectionVisualizer {
-
-    private static final Particle.DustOptions POS1 = new Particle.DustOptions(Color.fromRGB(80, 255, 80), 1.35f);
-    private static final Particle.DustOptions POS2 = new Particle.DustOptions(Color.fromRGB(80, 200, 255), 1.35f);
-    private static final Particle.DustOptions GOLD = new Particle.DustOptions(Color.fromRGB(255, 200, 40), 1.15f);
-    private static final Particle.DustOptions CYAN = new Particle.DustOptions(Color.fromRGB(70, 230, 255), 1.05f);
-    private static final Particle.DustOptions RED = new Particle.DustOptions(Color.fromRGB(255, 55, 55), 1.15f);
-    private static final Particle.DustOptions ORANGE = new Particle.DustOptions(Color.fromRGB(255, 150, 50), 1.05f);
-
-    private static final int MAX_PARTICLES = 4200;
+    private static final Particle.DustOptions FIRST = dust(125, 255, 139, 1.32f);
+    private static final Particle.DustOptions SECOND = dust(106, 225, 255, 1.32f);
+    private static final Particle.DustOptions ARENA = dust(255, 198, 81, 1.08f);
+    private static final Particle.DustOptions HIGHLIGHT = dust(255, 236, 178, 1.16f);
+    private static final Particle.DustOptions PROTECTED = dust(255, 107, 125, 1.18f);
+    private static final int BASE_LIMIT = 288;
+    private static final int PROTECTED_LIMIT = 288;
+    private static final long PREVIEW_MILLIS = 45_000L;
 
     private final ArenaRegenDXPlugin plugin;
     private final SchedulerAdapter scheduler;
     private final ConfigManager configManager;
-
     private final Map<UUID, Selection> active = new ConcurrentHashMap<>();
     private final Map<UUID, Preview> previews = new ConcurrentHashMap<>();
-
     private volatile TaskHandle refreshTask;
-    private volatile float phase = 0f;
+    private int animationFrame;
 
     public SelectionVisualizer(@NotNull final ArenaRegenDXPlugin plugin,
                                @NotNull final SchedulerAdapter scheduler,
@@ -60,24 +52,18 @@ public final class SelectionVisualizer {
         this.configManager = configManager;
     }
 
-    public void start() {
-        if (refreshTask != null) return;
-        final Settings.ParticleSettings ps = configManager.particles();
-        if (!ps.enabled) {
-            plugin.getSLF4JLogger().info("Selection particles disabled in config.");
-            return;
-        }
-        final long period = Math.max(4L, ps.refreshIntervalTicks);
-        refreshTask = scheduler.runAsyncRepeating(this::refreshAll, period, period);
+    public synchronized void start() {
+        if (refreshTask != null || !configManager.particles().enabled) return;
+        final long period = Math.max(4L, configManager.particles().refreshIntervalTicks);
+        refreshTask = scheduler.runGlobalRepeating(this::refreshAll, period, period);
     }
 
-    public void restart() {
-        shutdown();
+    public synchronized void restart() {
+        stopRefresh();
         start();
     }
 
     public void showSelection(@NotNull final Player player, @NotNull final Selection selection) {
-        if (!configManager.particles().enabled) return;
         active.put(player.getUniqueId(), selection);
         if (refreshTask == null) start();
     }
@@ -88,7 +74,7 @@ public final class SelectionVisualizer {
 
     public void showArenaPreview(@NotNull final Player player, @NotNull final Arena arena) {
         if (!configManager.particles().enabled) return;
-        previews.put(player.getUniqueId(), new Preview(arena, System.currentTimeMillis() + 45_000L));
+        previews.put(player.getUniqueId(), new Preview(arena, System.currentTimeMillis() + PREVIEW_MILLIS));
         if (refreshTask == null) start();
     }
 
@@ -98,312 +84,190 @@ public final class SelectionVisualizer {
 
     private void refreshAll() {
         if (active.isEmpty() && previews.isEmpty()) return;
-        final Settings.ParticleSettings ps = configManager.particles();
-        if (!ps.enabled) return;
-        phase = (phase + 0.08f) % 1f;
-        final float ph = ps.animatedBorders ? phase : 0f;
-
-        for (final Map.Entry<UUID, Selection> entry : active.entrySet()) {
-            final Player player = plugin.getServer().getPlayer(entry.getKey());
-            if (player == null || !player.isOnline()) {
-                active.remove(entry.getKey());
-                continue;
-            }
-            final Selection sel = entry.getValue();
-            if (sel == null) continue;
-            scheduler.runAtEntity(player, () -> drawSelection(player, sel, ps, ph));
-        }
-
+        final Settings.ParticleSettings settings = configManager.particles();
+        if (!settings.enabled) return;
+        final int frame = settings.animatedBorders ? animationFrame++ & 31 : -1;
         final long now = System.currentTimeMillis();
-        for (final Map.Entry<UUID, Preview> entry : previews.entrySet()) {
-            final Player player = plugin.getServer().getPlayer(entry.getKey());
-            if (player == null || !player.isOnline() || now > entry.getValue().until) {
-                previews.remove(entry.getKey());
+        final var viewers = new HashSet<>(active.keySet());
+        viewers.addAll(previews.keySet());
+        for (final UUID uuid : viewers) {
+            final Player player = plugin.getServer().getPlayer(uuid);
+            if (player == null) {
+                active.remove(uuid);
+                previews.remove(uuid);
                 continue;
             }
-            scheduler.runAtEntity(player, () -> drawPreview(player, entry.getValue().arena, ps, ph));
+            player.getScheduler().run(plugin, ignored -> draw(player, uuid, settings, frame, now), null);
         }
     }
 
-    private void drawSelection(@NotNull final Player player, @NotNull final Selection sel,
-                               @NotNull final Settings.ParticleSettings ps, final float phase) {
-        final ParticleCounter counter = new ParticleCounter();
-        if (sel.isComplete()) {
-            final Location min = sel.min();
-            final Location max = sel.max();
-            if (min == null || max == null) return;
-            drawCuboid(player, min.getBlockX(), min.getBlockY(), min.getBlockZ(),
-                    max.getBlockX() + 1, max.getBlockY() + 1, max.getBlockZ() + 1,
-                    GOLD, CYAN, true, ps, phase, counter);
-            drawCornerPillar(player, sel.pos1, POS1, counter);
-            drawCornerPillar(player, sel.pos2, POS2, counter);
+    private void draw(final Player player, final UUID uuid, final Settings.ParticleSettings settings,
+                      final int frame, final long now) {
+        final View view = new View(player, player.getEyeLocation(), settings.viewDistanceBlocks, settings.borderDensity, frame);
+        final Selection selection = active.get(uuid);
+        if (selection != null) {
+            final Budget base = new Budget(BASE_LIMIT);
+            corner(view, selection.pos1, FIRST, false, base);
+            corner(view, selection.pos2, SECOND, true, base);
+            if (selection.isComplete()) {
+                final Location min = selection.min(), max = selection.max();
+                if (min != null && max != null && player.getWorld().equals(min.getWorld())) {
+                    box(view, min.getBlockX(), min.getBlockY(), min.getBlockZ(),
+                            max.getBlockX() + 1, max.getBlockY() + 1, max.getBlockZ() + 1, false, base);
+                }
+            }
+            // Keep the preview's protected outlines visible even while selecting another zone.
+            preview(view, uuid, now, false);
         } else {
-            drawCornerPillar(player, sel.pos1, POS1, counter);
-            drawCornerPillar(player, sel.pos2, POS2, counter);
+            preview(view, uuid, now, true);
         }
     }
 
-    private void drawPreview(@NotNull final Player player, @NotNull final Arena arena,
-                             @NotNull final Settings.ParticleSettings ps, final float phase) {
-        final World world = player.getWorld();
-        if (!world.getName().equals(arena.worldName())) return;
-        final ParticleCounter counter = new ParticleCounter();
-        drawCuboid(player,
-                arena.originX(), arena.originY(), arena.originZ(),
-                arena.originX() + arena.sizeX(), arena.originY() + arena.sizeY(), arena.originZ() + arena.sizeZ(),
-                GOLD, ORANGE, true, ps, phase, counter);
+    private void preview(final View view, final UUID uuid, final long now, final boolean bounds) {
+        final Preview preview = previews.get(uuid);
+        if (preview == null) return;
+        if (now >= preview.until()) {
+            previews.remove(uuid, preview);
+            return;
+        }
+        final Arena arena = preview.arena();
+        if (!view.player.getWorld().getName().equals(arena.worldName())) return;
+        if (bounds) {
+            box(view, arena.originX(), arena.originY(), arena.originZ(),
+                    arena.originX() + arena.sizeX(), arena.originY() + arena.sizeY(), arena.originZ() + arena.sizeZ(),
+                    false, new Budget(BASE_LIMIT));
+        }
+        final Budget protectedBudget = new Budget(PROTECTED_LIMIT);
         for (final ExclusionZone zone : arena.exclusions()) {
-            drawExclusion(player, zone, ps, phase, counter);
-        }
-    }
-
-    private void drawExclusion(@NotNull final Player player, @NotNull final ExclusionZone zone,
-                               @NotNull final Settings.ParticleSettings ps, final float phase,
-                               @NotNull final ParticleCounter counter) {
-        if (zone.shape() == ExclusionZone.Shape.SPHERE) {
-            drawSphere(player, zone.cx(), zone.cy(), zone.cz(), zone.radius(), RED, phase, counter, ps);
-            return;
-        }
-        if (zone.shape() == ExclusionZone.Shape.CYLINDER) {
-            drawCylinder(player, zone.cx(), zone.cz(), zone.minY(), zone.maxY() + 1,
-                    zone.radius(), RED, phase, counter, ps);
-            return;
-        }
-        drawCuboid(player, zone.minX(), zone.minY(), zone.minZ(),
-                zone.maxX() + 1, zone.maxY() + 1, zone.maxZ() + 1,
-                RED, RED, true, ps, phase, counter);
-    }
-
-    private void drawCuboid(@NotNull final Player player,
-                            final int x1, final int y1, final int z1,
-                            final int x2, final int y2, final int z2,
-                            @NotNull final Particle.DustOptions edge,
-                            @NotNull final Particle.DustOptions fill,
-                            final boolean faces,
-                            @NotNull final Settings.ParticleSettings ps,
-                            final float phase,
-                            @NotNull final ParticleCounter counter) {
-        final double dx = Math.abs(x2 - x1);
-        final double dy = Math.abs(y2 - y1);
-        final double dz = Math.abs(z2 - z1);
-        final double maxDim = Math.max(dx, Math.max(dy, dz));
-        final double density = Math.max(6, ps.borderDensity);
-        final double edgeStep = Math.max(0.45, Math.min(1.15, maxDim / (density * 10.0)));
-
-        drawEdge(player, edge, x1, y1, z1, x2, y1, z1, edgeStep, phase, counter, ps);
-        drawEdge(player, edge, x1, y1, z2, x2, y1, z2, edgeStep, phase, counter, ps);
-        drawEdge(player, edge, x1, y2, z1, x2, y2, z1, edgeStep, phase, counter, ps);
-        drawEdge(player, edge, x1, y2, z2, x2, y2, z2, edgeStep, phase, counter, ps);
-        drawEdge(player, edge, x1, y1, z1, x1, y2, z1, edgeStep, phase, counter, ps);
-        drawEdge(player, edge, x2, y1, z1, x2, y2, z1, edgeStep, phase, counter, ps);
-        drawEdge(player, edge, x1, y1, z2, x1, y2, z2, edgeStep, phase, counter, ps);
-        drawEdge(player, edge, x2, y1, z2, x2, y2, z2, edgeStep, phase, counter, ps);
-        drawEdge(player, edge, x1, y1, z1, x1, y1, z2, edgeStep, phase, counter, ps);
-        drawEdge(player, edge, x2, y1, z1, x2, y1, z2, edgeStep, phase, counter, ps);
-        drawEdge(player, edge, x1, y2, z1, x1, y2, z2, edgeStep, phase, counter, ps);
-        drawEdge(player, edge, x2, y2, z1, x2, y2, z2, edgeStep, phase, counter, ps);
-
-        spawnDust(player, edge, x1, y1, z1, 4, 0.04, counter, ps);
-        spawnDust(player, edge, x2, y1, z1, 4, 0.04, counter, ps);
-        spawnDust(player, edge, x1, y2, z1, 4, 0.04, counter, ps);
-        spawnDust(player, edge, x2, y2, z1, 4, 0.04, counter, ps);
-        spawnDust(player, edge, x1, y1, z2, 4, 0.04, counter, ps);
-        spawnDust(player, edge, x2, y1, z2, 4, 0.04, counter, ps);
-        spawnDust(player, edge, x1, y2, z2, 4, 0.04, counter, ps);
-        spawnDust(player, edge, x2, y2, z2, 4, 0.04, counter, ps);
-
-        if (faces) {
-            final double faceStep = Math.max(0.65, Math.min(1.25, edgeStep * 1.15));
-            drawFaceGrid(player, fill, x1, y1, z1, x2, y2, z2, faceStep, counter, ps);
-        }
-    }
-
-    private void drawFaceGrid(@NotNull final Player player, @NotNull final Particle.DustOptions dust,
-                              final int x1, final int y1, final int z1,
-                              final int x2, final int y2, final int z2,
-                              final double step, @NotNull final ParticleCounter counter,
-                              @NotNull final Settings.ParticleSettings ps) {
-        final Location eye = player.getEyeLocation();
-        final double view = Math.max(24.0, ps.viewDistanceBlocks);
-        final double viewSq = view * view;
-
-        drawVerticalFace(player, dust, x1, x2, y1, y2, z1, step, counter, eye, viewSq);
-        drawVerticalFace(player, dust, x1, x2, y1, y2, z2, step, counter, eye, viewSq);
-        drawSideFace(player, dust, x1, y1, y2, z1, z2, step, counter, eye, viewSq);
-        drawSideFace(player, dust, x2, y1, y2, z1, z2, step, counter, eye, viewSq);
-        drawHorizontalFace(player, dust, x1, x2, y1, z1, z2, step, counter, eye, viewSq);
-        drawHorizontalFace(player, dust, x1, x2, y2, z1, z2, step, counter, eye, viewSq);
-    }
-
-    private void drawVerticalFace(@NotNull final Player player, @NotNull final Particle.DustOptions dust,
-                                  final int x1, final int x2, final int y1, final int y2, final int z,
-                                  final double step, @NotNull final ParticleCounter counter,
-                                  @NotNull final Location eye, final double viewSq) {
-        if (!faceNear(eye, (x1 + x2) * 0.5, (y1 + y2) * 0.5, z, viewSq * 1.6)) {
-            return;
-        }
-        for (double x = x1; x <= x2 + 0.001; x += step) {
-            for (double y = y1; y <= y2 + 0.001; y += step) {
-                spawnDustNear(player, dust, x, y, z, counter, eye, viewSq);
+            if (protectedBudget.empty()) break;
+            switch (zone.shape()) {
+                case CUBOID -> box(view, zone.minX(), zone.minY(), zone.minZ(),
+                        (double) zone.maxX() + 1, (double) zone.maxY() + 1, (double) zone.maxZ() + 1, true, protectedBudget);
+                case CYLINDER -> cylinder(view, zone, protectedBudget);
+                case SPHERE -> {
+                    for (int axis = 0; axis < 3; axis++) {
+                        ring(view, zone.cx(), zone.cy(), zone.cz(), zone.radius(), axis, protectedBudget);
+                    }
+                }
             }
         }
     }
 
-    private void drawSideFace(@NotNull final Player player, @NotNull final Particle.DustOptions dust,
-                              final int x, final int y1, final int y2, final int z1, final int z2,
-                              final double step, @NotNull final ParticleCounter counter,
-                              @NotNull final Location eye, final double viewSq) {
-        if (!faceNear(eye, x, (y1 + y2) * 0.5, (z1 + z2) * 0.5, viewSq * 1.6)) {
-            return;
+    private static void corner(final View view, final Location corner, final Particle.DustOptions color,
+                               final boolean twoStripes, final Budget budget) {
+        if (corner == null || !view.player.getWorld().equals(corner.getWorld())) return;
+        final double x = corner.getBlockX() + 0.5, y = corner.getBlockY(), z = corner.getBlockZ() + 0.5;
+        for (int i = 0; i <= 7; i++) view.point(color, x, y + 0.2 + i * 0.22, z, budget);
+        cross(view, color, x, y + 1.35, z, budget);
+        if (twoStripes) cross(view, color, x, y + 1.67, z, budget);
+    }
+
+    private static void cross(final View view, final Particle.DustOptions color,
+                              final double x, final double y, final double z, final Budget budget) {
+        view.point(color, x - 0.28, y, z, budget);
+        view.point(color, x + 0.28, y, z, budget);
+        view.point(color, x, y, z - 0.28, budget);
+        view.point(color, x, y, z + 0.28, budget);
+    }
+
+    private static void box(final View view, final double x0, final double y0, final double z0,
+                            final double x1, final double y1, final double z1, final boolean dashed,
+                            final Budget budget) {
+        final double step = Math.max(0.44, Math.min(1.6, 12.0 / Math.max(6, view.density)));
+        for (final double y : new double[]{y0, y1}) {
+            view.line(x0, y, z0, x1, y, z0, step, dashed, budget);
+            view.line(x0, y, z1, x1, y, z1, step, dashed, budget);
+            view.line(x0, y, z0, x0, y, z1, step, dashed, budget);
+            view.line(x1, y, z0, x1, y, z1, step, dashed, budget);
         }
-        for (double z = z1; z <= z2 + 0.001; z += step) {
-            for (double y = y1; y <= y2 + 0.001; y += step) {
-                spawnDustNear(player, dust, x, y, z, counter, eye, viewSq);
+        for (final double x : new double[]{x0, x1}) {
+            for (final double z : new double[]{z0, z1}) {
+                view.line(x, y0, z, x, y1, z, step, dashed, budget);
             }
         }
     }
 
-    private void drawHorizontalFace(@NotNull final Player player, @NotNull final Particle.DustOptions dust,
-                                    final int x1, final int x2, final int y, final int z1, final int z2,
-                                    final double step, @NotNull final ParticleCounter counter,
-                                    @NotNull final Location eye, final double viewSq) {
-        if (!faceNear(eye, (x1 + x2) * 0.5, y, (z1 + z2) * 0.5, viewSq * 1.6)) {
-            return;
-        }
-        for (double x = x1; x <= x2 + 0.001; x += step) {
-            for (double z = z1; z <= z2 + 0.001; z += step) {
-                spawnDustNear(player, dust, x, y, z, counter, eye, viewSq);
-            }
+    private static void cylinder(final View view, final ExclusionZone zone, final Budget budget) {
+        final double bottom = zone.minY(), top = (double) zone.maxY() + 1;
+        ring(view, zone.cx(), bottom, zone.cz(), zone.radius(), 0, budget);
+        ring(view, zone.cx(), top, zone.cz(), zone.radius(), 0, budget);
+        for (int i = 0; i < 4; i++) {
+            final double angle = i * Math.PI / 2;
+            final double x = zone.cx() + Math.cos(angle) * zone.radius();
+            final double z = zone.cz() + Math.sin(angle) * zone.radius();
+            view.line(x, bottom, z, x, top, z, 0.75, true, budget);
         }
     }
 
-    private boolean faceNear(@NotNull final Location eye, final double x, final double y, final double z,
-                             final double maxSq) {
-        final double dx = eye.getX() - x;
-        final double dy = eye.getY() - y;
-        final double dz = eye.getZ() - z;
-        return dx * dx + dy * dy + dz * dz <= maxSq;
-    }
-
-    private void drawSphere(@NotNull final Player player, final double cx, final double cy, final double cz,
-                            final double radius, @NotNull final Particle.DustOptions dust,
-                            final float phase, @NotNull final ParticleCounter counter,
-                            @NotNull final Settings.ParticleSettings ps) {
-        final int rings = Math.max(8, Math.min(24, (int) (radius * 2.0)));
-        final double step = Math.max(0.45, radius / 12.0);
-        for (int i = 0; i < rings; i++) {
-            final double t = (i + phase) / rings * Math.PI;
-            final double ringR = Math.sin(t) * radius;
-            final double y = cy + Math.cos(t) * radius;
-            final int dots = Math.max(10, (int) (ringR * Math.PI * 2.0 / step));
-            for (int d = 0; d < dots; d++) {
-                final double a = (d / (double) dots) * Math.PI * 2.0 + phase;
-                spawnDust(player, dust, cx + Math.cos(a) * ringR, y, cz + Math.sin(a) * ringR, 1, 0.0, counter, ps);
-            }
+    private static void ring(final View view, final double x, final double y, final double z,
+                             final double radius, final int axis, final Budget budget) {
+        final int dots = Math.max(16, Math.min(112, (int) Math.ceil(radius * Math.PI * 2 / 0.65)));
+        for (int i = 0; i < dots && !budget.empty(); i++) {
+            if (i % 7 >= 4) continue;
+            final double angle = i * Math.PI * 2 / dots;
+            final double u = Math.cos(angle) * radius;
+            final double v = Math.sin(angle) * radius;
+            view.point(PROTECTED, x + (axis == 2 ? 0 : u), y + (axis == 0 ? 0 : v),
+                    z + (axis == 2 ? u : axis == 0 ? v : 0), budget);
         }
     }
 
-    private void drawCylinder(@NotNull final Player player, final double cx, final double cz,
-                              final int minY, final int maxY, final double radius,
-                              @NotNull final Particle.DustOptions dust, final float phase,
-                              @NotNull final ParticleCounter counter,
-                              @NotNull final Settings.ParticleSettings ps) {
-        final double step = Math.max(0.5, radius / 10.0);
-        final int dots = Math.max(14, (int) (radius * Math.PI * 2.0 / step));
-        for (int y = minY; y <= maxY; y += Math.max(1, (int) Math.ceil(step))) {
-            for (int d = 0; d < dots; d++) {
-                final double a = (d / (double) dots) * Math.PI * 2.0 + phase;
-                spawnDust(player, dust, cx + Math.cos(a) * radius, y, cz + Math.sin(a) * radius, 1, 0.0, counter, ps);
-            }
-        }
-    }
-
-    private void drawEdge(@NotNull final Player player, @NotNull final Particle.DustOptions dust,
-                          final double x1, final double y1, final double z1,
-                          final double x2, final double y2, final double z2,
-                          final double step, final float phase,
-                          @NotNull final ParticleCounter counter,
-                          @NotNull final Settings.ParticleSettings ps) {
-        final double dx = x2 - x1, dy = y2 - y1, dz = z2 - z1;
-        final double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        if (len < 0.001) return;
-        final double ux = dx / len, uy = dy / len, uz = dz / len;
-        double t = (phase * step) % step;
-        for (; t <= len; t += step) {
-            spawnDust(player, dust, x1 + ux * t, y1 + uy * t, z1 + uz * t, 1, 0.0, counter, ps);
-        }
-    }
-
-    private void drawCornerPillar(@NotNull final Player player, @Nullable final Location loc,
-                                  @NotNull final Particle.DustOptions dust,
-                                  @NotNull final ParticleCounter counter) {
-        if (loc == null || loc.getWorld() == null) return;
-        if (player.getWorld() != loc.getWorld()) return;
-        final Settings.ParticleSettings ps = configManager.particles();
-        for (int i = 0; i <= 4; i++) {
-            spawnDust(player, dust, loc.getBlockX() + 0.5, loc.getBlockY() + i, loc.getBlockZ() + 0.5, 3, 0.05, counter, ps);
-        }
-    }
-
-    private void spawnDustNear(@NotNull final Player player, @NotNull final Particle.DustOptions dust,
-                               final double x, final double y, final double z,
-                               @NotNull final ParticleCounter counter,
-                               @NotNull final Location eye, final double viewSq) {
-        final double dx = eye.getX() - x;
-        final double dy = eye.getY() - y;
-        final double dz = eye.getZ() - z;
-        if (dx * dx + dy * dy + dz * dz > viewSq) {
-            return;
-        }
-        spawnDust(player, dust, x, y, z, 1, 0.0, counter, null);
-    }
-
-    private void spawnDust(@NotNull final Player player, @NotNull final Particle.DustOptions dust,
-                           final double x, final double y, final double z,
-                           final int count, final double extra,
-                           @NotNull final ParticleCounter counter,
-                           @Nullable final Settings.ParticleSettings ps) {
-        if (!counter.allow()) return;
-        if (ps != null) {
-            final Location eye = player.getEyeLocation();
-            final double view = Math.max(32.0, ps.viewDistanceBlocks + 8.0);
-            final double dx = eye.getX() - x;
-            final double dy = eye.getY() - y;
-            final double dz = eye.getZ() - z;
-            if (dx * dx + dy * dy + dz * dz > view * view) {
-                return;
-            }
-        }
-        try {
-            player.spawnParticle(Particle.DUST, x, y, z, count, extra, extra, extra, 0.0, dust);
-        } catch (final Throwable ignored) {
-        }
-    }
-
-    public void shutdown() {
-        if (refreshTask != null) {
-            refreshTask.cancel();
-            refreshTask = null;
-        }
+    public synchronized void shutdown() {
+        stopRefresh();
         active.clear();
         previews.clear();
     }
 
-    private static final class Preview {
-        final Arena arena;
-        final long until;
-
-        Preview(final Arena arena, final long until) {
-            this.arena = arena;
-            this.until = until;
+    private void stopRefresh() {
+        if (refreshTask != null) {
+            refreshTask.cancel();
+            refreshTask = null;
         }
     }
 
-    private static final class ParticleCounter {
-        int count;
+    private static Particle.DustOptions dust(final int red, final int green, final int blue, final float size) {
+        return new Particle.DustOptions(Color.fromRGB(red, green, blue), size);
+    }
 
-        boolean allow() {
-            return ++count <= MAX_PARTICLES;
+    private record Preview(Arena arena, long until) {}
+
+    private static final class Budget {
+        private int left;
+        Budget(final int limit) { left = limit; }
+        boolean empty() { return left == 0; }
+    }
+
+    private record View(Player player, Location eye, double distance, int density, int frame) {
+        void line(final double x, final double y, final double z,
+                  final double toX, final double toY, final double toZ, final double step,
+                  final boolean dashed, final Budget budget) {
+            if (budget.empty()) return;
+            final double dx = toX - x, dy = toY - y, dz = toZ - z;
+            final double length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (length == 0) return;
+            final double ux = dx / length, uy = dy / length, uz = dz / length;
+            final double ex = eye.getX() - x, ey = eye.getY() - y, ez = eye.getZ() - z;
+            final double along = ex * ux + ey * uy + ez * uz;
+            final double reachSquared = distance * distance - (ex * ex + ey * ey + ez * ez - along * along);
+            if (reachSquared <= 0) return;
+            final double reach = Math.sqrt(reachSquared);
+            final double spacing = length / Math.max(1, (int) Math.ceil(length / step));
+            final int first = (int) Math.ceil(Math.max(0, along - reach) / spacing);
+            final int last = (int) Math.floor(Math.min(length, along + reach) / spacing);
+            for (int i = first; i <= last && !budget.empty(); i++) {
+                if (dashed && i % 7 >= 4) continue;
+                final Particle.DustOptions color = dashed ? PROTECTED : frame >= 0 && (i + frame & 31) < 3 ? HIGHLIGHT : ARENA;
+                final double offset = i * spacing;
+                point(color, x + ux * offset, y + uy * offset, z + uz * offset, budget);
+            }
+        }
+
+        void point(final Particle.DustOptions color, final double x, final double y, final double z, final Budget budget) {
+            if (budget.empty()) return;
+            final double dx = x - eye.getX(), dy = y - eye.getY(), dz = z - eye.getZ();
+            if (dx * dx + dy * dy + dz * dz > distance * distance) return;
+            budget.left--;
+            player.spawnParticle(Particle.DUST, x, y, z, 1, 0, 0, 0, 0, color);
         }
     }
 }

@@ -51,6 +51,7 @@ public final class ArenaManager {
     private final SchedulerAdapter scheduler;
 
     private final ConcurrentMap<String, Arena> arenas = new ConcurrentHashMap<>();
+    private final java.util.Set<String> deleting = ConcurrentHashMap.newKeySet();
 
     /** Serializes all arenas.yml mutations to prevent lost updates. */
     private final Object arenaIoLock = new Object();
@@ -68,8 +69,8 @@ public final class ArenaManager {
     /**
      * Async initialization: load arena metadata from arenas.yml.
      */
-    public void initializeAsync() {
-        scheduler.runAsync(this::loadFromDisk);
+    public void initialize() {
+        loadFromDisk();
     }
 
     /**
@@ -153,19 +154,40 @@ public final class ArenaManager {
         if (sanitized.isEmpty()) {
             throw new IllegalArgumentException("Invalid arena name: " + name);
         }
+        if (!world.equals(pos1.getWorld()) || !world.equals(pos2.getWorld())) {
+            throw new IllegalArgumentException("Both arena corners must be in the arena world");
+        }
+        if (Math.abs((long) pos1.getBlockX()) > 30_000_000 || Math.abs((long) pos2.getBlockX()) > 30_000_000
+                || Math.abs((long) pos1.getBlockZ()) > 30_000_000 || Math.abs((long) pos2.getBlockZ()) > 30_000_000) {
+            throw new IllegalArgumentException("Arena corners exceed the world coordinate limit");
+        }
         final int minX = Math.min(pos1.getBlockX(), pos2.getBlockX());
         final int minY = Math.min(pos1.getBlockY(), pos2.getBlockY());
         final int minZ = Math.min(pos1.getBlockZ(), pos2.getBlockZ());
+        final int maxY = Math.max(pos1.getBlockY(), pos2.getBlockY());
+        if (minY < world.getMinHeight() || maxY >= world.getMaxHeight()) {
+            throw new IllegalArgumentException("The arena extends beyond the world height");
+        }
         final int sizeX = Math.abs(pos1.getBlockX() - pos2.getBlockX()) + 1;
         final int sizeY = Math.abs(pos1.getBlockY() - pos2.getBlockY()) + 1;
         final int sizeZ = Math.abs(pos1.getBlockZ() - pos2.getBlockZ()) + 1;
+        final long capacity = Math.min(100_000_000, Runtime.getRuntime().maxMemory() / 24);
+        if ((long) sizeX * sizeY > capacity / sizeZ) {
+            throw new IllegalArgumentException("Arena exceeds the snapshot capacity of this server");
+        }
         final Arena arena = new Arena(sanitized, world.getName(), minX, minY, minZ,
                 sizeX, sizeY, sizeZ, System.currentTimeMillis(),
                 0L, 0L, 0L, ArenaStatus.EMPTY,
                 autoResetInterval, asyncRegen,
                 false, 0, 64, 0, 0, 0);
-        if (arenas.putIfAbsent(sanitized, arena) != null) {
-            throw new IllegalArgumentException("Arena already exists: " + sanitized);
+        synchronized (arenaIoLock) {
+            if (deleting.contains(sanitized) || arenas.putIfAbsent(sanitized, arena) != null) {
+                throw new IllegalArgumentException("Arena name unavailable: " + sanitized);
+            }
+            if (new java.io.File(plugin.getDataFolder(), "snapshots/" + sanitized).exists()) {
+                arenas.remove(sanitized, arena);
+                throw new IllegalArgumentException("Snapshot directory already exists for " + sanitized);
+            }
         }
         saveArena(arena);
         return arena;
@@ -185,40 +207,30 @@ public final class ArenaManager {
         if (old == null) {
             throw new IllegalArgumentException("Arena not found: " + oldName);
         }
+        synchronized (old) {
+            requireAvailable(old);
+            return renameAvailableArena(old, newName);
+        }
+    }
+
+    private boolean renameAvailableArena(final Arena old, final String newName) {
+        final String oldName = old.name();
         final String sanitized = com.dravorax.arenaregendx.util.ColorUtil.sanitizeName(newName);
         if (sanitized.isEmpty()) {
             throw new IllegalArgumentException("Invalid name: " + newName);
         }
-        if (arenas.containsKey(sanitized)) {
+        if (arenas.containsKey(sanitized) || deleting.contains(sanitized)) {
             throw new IllegalArgumentException("Arena already exists: " + sanitized);
         }
         final java.io.File newDir = new java.io.File(plugin.getDataFolder(), "snapshots/" + sanitized);
         if (newDir.exists()) {
             throw new IllegalArgumentException("Snapshot directory already exists for: " + sanitized);
         }
-        // Cancel in-flight restore before touching identity / disk.
-        try {
-            plugin.regenManager().cancel(oldName);
-        } catch (final Throwable t) {
-            plugin.getSLF4JLogger().warn("Could not cancel regen before rename of {}", oldName, t);
-        }
-        try {
-            plugin.autoResetManager().stopCountdown(oldName);
-        } catch (final Throwable t) {
-            plugin.getSLF4JLogger().debug("stopCountdown during rename failed", t);
-        }
-        plugin.changeTracker().clear(oldName);
-        if (plugin.blockInteractListener() != null) {
-            plugin.blockInteractListener().clearTrigger(oldName);
-        }
-
-        final ArenaStatus status = (old.status() == ArenaStatus.REGENERATING || old.status() == ArenaStatus.SAVING)
-                ? ArenaStatus.READY : old.status();
         final Arena renamed = new Arena(sanitized, old.worldName(),
                 old.originX(), old.originY(), old.originZ(),
                 old.sizeX(), old.sizeY(), old.sizeZ(),
                 old.createdAt(), old.latestSnapshotId(),
-                old.lastRegeneratedAt(), old.snapshotCount(), status,
+                old.lastRegeneratedAt(), old.snapshotCount(), ArenaStatus.SAVING,
                 old.autoResetInterval(), old.asyncRegen(),
                 old.hasSpawn(), old.spawnX(), old.spawnY(), old.spawnZ(),
                 old.spawnYaw(), old.spawnPitch());
@@ -226,27 +238,43 @@ public final class ArenaManager {
         renamed.setRegenSpeedPercent(old.regenSpeedPercent());
         // Reserve the new name before touching disk so a failed rename never
         // leaves snapshots under a name that is missing from the arena map.
-        if (arenas.putIfAbsent(sanitized, renamed) != null) {
-            throw new IllegalArgumentException("Arena already exists: " + sanitized);
+        synchronized (arenaIoLock) {
+            if (deleting.contains(sanitized) || arenas.putIfAbsent(sanitized, renamed) != null) {
+                throw new IllegalArgumentException("Arena name unavailable: " + sanitized);
+            }
         }
         final boolean moved = snapshotManager.renameSnapshotDirectory(oldName, sanitized);
         if (!moved) {
             arenas.remove(sanitized, renamed);
             throw new IllegalStateException("Failed to rename snapshot directory " + oldName + " → " + sanitized);
         }
-        snapshotManager.remapArenaName(oldName, sanitized);
-        arenas.remove(oldName);
-
-        scheduler.runAsync(() -> {
+        try {
             synchronized (arenaIoLock) {
                 final FileConfiguration cfg = configManager.config("arenas.yml");
-                if (cfg != null) {
-                    cfg.set("arenas." + oldName, null);
+                if (cfg == null) throw new java.io.IOException("Arena metadata unavailable");
+                cfg.set("arenas." + oldName, null);
+                try {
                     writeArenaFields(cfg, renamed);
-                    configManager.saveArenas(cfg);
+                    cfg.set("arenas." + sanitized + ".status", old.status().name());
+                    configManager.saveArenasChecked(cfg);
+                } catch (final java.io.IOException error) {
+                    cfg.set("arenas." + sanitized, null);
+                    writeArenaFields(cfg, old);
+                    throw error;
                 }
+                arenas.remove(oldName, old);
             }
-        });
+        } catch (final java.io.IOException error) {
+            if (snapshotManager.renameSnapshotDirectory(sanitized, oldName)) {
+                arenas.remove(sanitized, renamed);
+            } else {
+                plugin.getSLF4JLogger().error("Arena rename could not be rolled back. Snapshots are under {}", sanitized);
+            }
+            throw new java.io.UncheckedIOException("Could not persist arena rename", error);
+        }
+        snapshotManager.remapArenaName(oldName, sanitized);
+        renamed.setStatus(old.status());
+        clearArenaRuntime(oldName);
         if (renamed.autoResetInterval() > 0 && renamed.latestSnapshotId() > 0) {
             try {
                 plugin.autoResetManager().startCountdown(renamed);
@@ -266,36 +294,128 @@ public final class ArenaManager {
         if (existing == null) {
             return false;
         }
+        return deleteArena(existing);
+    }
+
+    public boolean deleteArena(final Arena existing) {
         final String key = existing.name();
-        try {
-            plugin.regenManager().cancel(key);
-        } catch (final Throwable t) {
-            plugin.getSLF4JLogger().warn("Could not cancel regen before delete of {}", key, t);
-        }
-        try {
-            plugin.autoResetManager().stopCountdown(key);
-        } catch (final Throwable t) {
-            plugin.getSLF4JLogger().debug("stopCountdown during delete failed", t);
-        }
-        plugin.changeTracker().clear(key);
-        if (plugin.blockInteractListener() != null) {
-            plugin.blockInteractListener().clearTrigger(key);
-        }
-        final Arena removed = arenas.remove(key);
-        if (removed == null) {
-            return false;
-        }
-        snapshotManager.deleteAllSnapshots(key);
-        scheduler.runAsync(() -> {
+        synchronized (existing) {
+            requireAvailable(existing);
             synchronized (arenaIoLock) {
                 final FileConfiguration cfg = configManager.config("arenas.yml");
-                if (cfg != null) {
-                    cfg.set("arenas." + key, null);
-                    configManager.saveArenas(cfg);
+                if (cfg == null) throw new IllegalStateException("Arena metadata unavailable");
+                cfg.set("arenas." + key, null);
+                try {
+                    configManager.saveArenasChecked(cfg);
+                } catch (final java.io.IOException e) {
+                    writeArenaFields(cfg, existing);
+                    throw new java.io.UncheckedIOException("Could not persist arena deletion", e);
                 }
+                deleting.add(key);
+                arenas.remove(key, existing);
             }
+        }
+        clearArenaRuntime(key);
+        snapshotManager.deleteAllSnapshots(key).whenComplete((result, error) -> {
+            if (error == null) deleting.remove(key);
+            else plugin.getSLF4JLogger().error("Snapshot cleanup failed for deleted arena {}", key, error);
         });
         return true;
+    }
+
+    private void requireAvailable(final Arena arena) {
+        if (arenas.get(arena.name()) != arena || arena.status() == ArenaStatus.SAVING
+                || plugin.regenManager().isRegenerating(arena.name())) {
+            throw new IllegalStateException("Arena unavailable or busy: " + arena.name());
+        }
+    }
+
+    private void clearArenaRuntime(final String name) {
+        plugin.autoResetManager().stopCountdown(name);
+        plugin.changeTracker().clear(name);
+        if (plugin.blockInteractListener() != null) plugin.blockInteractListener().clearTrigger(name);
+    }
+
+    public void addExclusion(final Arena arena, final ExclusionZone zone) {
+        synchronized (arena) {
+            requireAvailable(arena);
+            zone.validateFor(arena);
+            arena.addExclusion(zone);
+            saveArena(arena);
+        }
+    }
+
+    public boolean removeExclusion(final Arena arena, final String zone) {
+        synchronized (arena) {
+            requireAvailable(arena);
+            final boolean removed = arena.removeExclusion(zone);
+            if (removed) saveArena(arena);
+            return removed;
+        }
+    }
+
+    public CompletableFuture<SnapshotMetadata> captureSnapshot(final Arena arena) {
+        final World world = Bukkit.getWorld(arena.worldName());
+        if (world == null) {
+            return CompletableFuture.failedFuture(new IllegalStateException("World not loaded: " + arena.worldName()));
+        }
+        final ArenaStatus previous;
+        synchronized (arena) {
+            try {
+                requireAvailable(arena);
+            } catch (final IllegalStateException error) {
+                return CompletableFuture.failedFuture(error);
+            }
+            previous = arena.status();
+            arena.setStatus(ArenaStatus.SAVING);
+            plugin.changeTracker().clear(arena.name());
+        }
+        final Location min = new Location(world, arena.originX(), arena.originY(), arena.originZ());
+        final Location max = new Location(world, (long) arena.originX() + arena.sizeX() - 1,
+                (long) arena.originY() + arena.sizeY() - 1, (long) arena.originZ() + arena.sizeZ() - 1);
+        return snapshotManager.saveSnapshot(arena.name(), world, min, max).thenApply(metadata -> {
+            synchronized (arena) {
+                final long oldId = arena.latestSnapshotId();
+                final long oldCount = arena.snapshotCount();
+                arena.onSnapshotSaved(metadata.snapshotId());
+                arena.setStatus(ArenaStatus.READY);
+                try {
+                    synchronized (arenaIoLock) {
+                        final FileConfiguration cfg = configManager.config("arenas.yml");
+                        if (cfg == null) throw new java.io.IOException("Arena metadata unavailable");
+                        writeArenaFields(cfg, arena);
+                        configManager.saveArenasChecked(cfg);
+                    }
+                } catch (final java.io.IOException e) {
+                    arena.setSnapshotStats(oldId, oldCount);
+                    arena.setStatus(previous);
+                    synchronized (arenaIoLock) {
+                        final FileConfiguration cfg = configManager.config("arenas.yml");
+                        if (cfg != null) writeArenaFields(cfg, arena);
+                    }
+                    snapshotManager.deleteSnapshot(arena.name(), metadata.snapshotId());
+                    throw new java.io.UncheckedIOException("Could not publish snapshot metadata", e);
+                }
+                if (oldId <= 0 && arena.autoResetInterval() > 0 && plugin.isEnabled()) {
+                    plugin.autoResetManager().startCountdown(arena);
+                }
+                if (plugin.isEnabled()) snapshotManager.pruneOldSnapshots(arena.name());
+            }
+            if (plugin.isEnabled()) {
+                try {
+                    scheduler.runGlobal(() -> Bukkit.getPluginManager().callEvent(
+                            new com.dravorax.arenaregendx.api.events.SnapshotSavedEvent(metadata)));
+                } catch (final RuntimeException error) {
+                    plugin.getSLF4JLogger().warn("Could not dispatch SnapshotSavedEvent", error);
+                }
+            }
+            return metadata;
+        }).whenComplete((metadata, error) -> {
+            if (error == null) return;
+            synchronized (arena) {
+                if (arena.status() == ArenaStatus.SAVING) arena.setStatus(previous);
+            }
+        });
     }
 
     /**
@@ -334,6 +454,14 @@ public final class ArenaManager {
         return null;
     }
 
+    public @NotNull List<Arena> findContainingAll(@NotNull final String world, final int x, final int y, final int z) {
+        final List<Arena> matches = new ArrayList<>();
+        for (final Arena arena : arenas.values()) {
+            if (arena.worldName().equals(world) && arena.contains(x, y, z)) matches.add(arena);
+        }
+        return matches;
+    }
+
     public int count() {
         return arenas.size();
     }
@@ -343,15 +471,14 @@ public final class ArenaManager {
      */
     public void saveArena(@NotNull final Arena arena) {
         scheduler.runAsync(() -> {
-            synchronized (arenaIoLock) {
-                // Never resurrect a deleted arena after a raced cancel/save.
-                if (!arenas.containsKey(arena.name())) {
-                    return;
+            synchronized (arena) {
+                synchronized (arenaIoLock) {
+                    if (arenas.get(arena.name()) != arena) return;
+                    final FileConfiguration cfg = configManager.config("arenas.yml");
+                    if (cfg == null) return;
+                    writeArenaFields(cfg, arena);
+                    configManager.saveArenas(cfg);
                 }
-                final FileConfiguration cfg = configManager.config("arenas.yml");
-                if (cfg == null) return;
-                writeArenaFields(cfg, arena);
-                configManager.saveArenas(cfg);
             }
         });
     }
@@ -485,9 +612,8 @@ public final class ArenaManager {
             final ConfigurationSection z = root.getConfigurationSection(key);
             if (z == null) continue;
             final ExclusionZone zone = ExclusionZone.readFrom(key, z);
-            if (zone != null) {
-                arena.addExclusion(zone);
-            }
+            if (zone == null) throw new IllegalArgumentException("Invalid stored exclusion " + key);
+            arena.addExclusion(zone);
         }
     }
 

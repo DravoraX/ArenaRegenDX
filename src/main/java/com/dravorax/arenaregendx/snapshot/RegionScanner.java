@@ -39,6 +39,8 @@ public final class RegionScanner {
     private final ArenaRegenDXPlugin plugin;
     private final SchedulerAdapter scheduler;
     private final java.util.function.Supplier<Settings.PerformanceSettings> perfSupplier;
+    private final java.util.Set<CompletableFuture<Snapshot>> active = ConcurrentHashMap.newKeySet();
+    private volatile boolean closed;
 
     public RegionScanner(@NotNull final ArenaRegenDXPlugin plugin,
                          @NotNull final SchedulerAdapter scheduler,
@@ -65,17 +67,30 @@ public final class RegionScanner {
         final int maxX = Math.max(min.getBlockX(), max.getBlockX());
         final int maxY = Math.max(min.getBlockY(), max.getBlockY());
         final int maxZ = Math.max(min.getBlockZ(), max.getBlockZ());
+        final Snapshot.Origin origin = new Snapshot.Origin(world.getUID(), minX, minY, minZ);
         final int sizeX = maxX - minX + 1;
         final int sizeY = maxY - minY + 1;
         final int sizeZ = maxZ - minZ + 1;
-        final long totalBlocks = (long) sizeX * sizeY * sizeZ;
-        if (totalBlocks <= 0L || totalBlocks > 100_000_000L) {
+        final int totalBlocks;
+        try {
+            totalBlocks = SnapshotSerializer.checkedBlockCount(sizeX, sizeY, sizeZ);
+        } catch (final java.io.IOException error) {
+            return CompletableFuture.failedFuture(error);
+        }
+        final long maxBlocks = Math.min(SnapshotSerializer.MAX_BLOCKS, Runtime.getRuntime().maxMemory() / 24);
+        if (totalBlocks <= 0L || totalBlocks > maxBlocks) {
             future.completeExceptionally(new IllegalArgumentException(
-                    "Region too large: " + totalBlocks + " blocks (max 100M)."));
+                    "Region too large: " + totalBlocks + " blocks (limit " + maxBlocks + " for this server heap)."));
+            return future;
+        }
+        active.add(future);
+        future.whenComplete((result, error) -> active.remove(future));
+        if (closed) {
+            future.completeExceptionally(new IllegalStateException("Snapshot capture is shutting down"));
             return future;
         }
 
-        final int[] blockDataIds = new int[(int) totalBlocks];
+        final int[] blockDataIds = new int[totalBlocks];
         final Map<BlockData, Integer> dedup = new ConcurrentHashMap<>(256);
         final List<BlockData> palette = new ArrayList<>(256);
         final Object dedupLock = new Object();
@@ -83,66 +98,86 @@ public final class RegionScanner {
         final List<Snapshot.EntityPayload> entities = new ArrayList<>();
 
         final int minChunkX = minX >> 4;
-        final int maxChunkX = maxX >> 4;
         final int minChunkZ = minZ >> 4;
-        final int maxChunkZ = maxZ >> 4;
-        final List<int[]> chunkQueue = new ArrayList<>();
-        for (int cx = minChunkX; cx <= maxChunkX; cx++) {
-            for (int cz = minChunkZ; cz <= maxChunkZ; cz++) {
-                chunkQueue.add(new int[]{cx, cz});
-            }
-        }
-        final int totalChunks = chunkQueue.size();
-        if (totalChunks == 0) {
-            future.completeExceptionally(new IllegalArgumentException("Empty region."));
-            return future;
-        }
+        final int chunksX = (maxX >> 4) - minChunkX + 1;
+        final int chunksZ = (maxZ >> 4) - minChunkZ + 1;
+        final int totalChunks = Math.multiplyExact(chunksX, chunksZ);
         final AtomicInteger remaining = new AtomicInteger(totalChunks);
-        final AtomicInteger cursor = new AtomicInteger(0);
-        final java.util.concurrent.atomic.AtomicBoolean scanFailed = new java.util.concurrent.atomic.AtomicBoolean(false);
-        final int batchSize = Math.max(1, perfSupplier.get().chunkBatchSize);
+        final AtomicInteger cursor = new AtomicInteger();
+        final AtomicInteger pending = new AtomicInteger();
+        final Settings.PerformanceSettings performance = perfSupplier.get();
+        final int batchSize = Math.max(1, performance.chunkBatchSize);
         final long createdAt = System.currentTimeMillis();
         final TaskHandle[] handle = new TaskHandle[1];
 
-        handle[0] = scheduler.runGlobalRepeating(() -> {
-            if (future.isDone()) {
-                cancelDriver(handle);
-                return;
-            }
-            final int start = cursor.getAndAdd(batchSize);
-            if (start >= totalChunks) {
-                return;
-            }
-            final int end = Math.min(totalChunks, start + batchSize);
-            for (int i = start; i < end; i++) {
-                final int[] chunk = chunkQueue.get(i);
-                final int cx = chunk[0];
-                final int cz = chunk[1];
-                final Location chunkCenter = new Location(world, (cx << 4) + 8, minY, (cz << 4) + 8);
-                scheduler.runAtLocation(chunkCenter, () -> {
-                    try {
-                        if (!scanFailed.get()) {
-                            scanChunk(world, cx, cz, minX, minY, minZ, sizeX, sizeY, sizeZ,
-                                    blockDataIds, dedup, palette, dedupLock, tileEntities, entities);
-                        }
-                    } catch (final Throwable t) {
-                        plugin.getSLF4JLogger().error("Chunk scan failed at {},{}", cx, cz, t);
-                        scanFailed.set(true);
-                    } finally {
-                        if (remaining.decrementAndGet() == 0) {
-                            cancelDriver(handle);
-                            if (scanFailed.get()) {
+        try {
+            handle[0] = scheduler.runGlobalRepeating(() -> {
+                if (future.isDone()) {
+                    cancelDriver(handle);
+                    return;
+                }
+                if (pending.get() != 0) return;
+                final int start = cursor.get();
+                final int end = Math.min(totalChunks, start + batchSize);
+                if (start == end) return;
+                cursor.set(end);
+                pending.set(end - start);
+                for (int i = start; i < end; i++) {
+                    final int cx = minChunkX + i % chunksX;
+                    final int cz = minChunkZ + i / chunksX;
+                    final Location chunkCenter = new Location(world, (cx << 4) + 8, minY, (cz << 4) + 8);
+                    final var settled = new java.util.concurrent.atomic.AtomicBoolean();
+                    final java.util.function.Consumer<Throwable> settle = error -> {
+                        if (!settled.compareAndSet(false, true)) return;
+                        try {
+                            if (error != null) {
                                 future.completeExceptionally(new IllegalStateException(
-                                        "Region scan failed — one or more chunks could not be captured"));
-                            } else {
-                                finishScan(future, sizeX, sizeY, sizeZ, createdAt,
+                                        "Snapshot capture failed at chunk " + cx + "," + cz, error));
+                            } else if (remaining.decrementAndGet() == 0 && !future.isDone()) {
+                                finishScan(future, sizeX, sizeY, sizeZ, createdAt, origin,
                                         palette, blockDataIds, tileEntities, entities, dedupLock);
                             }
+                        } catch (final Throwable failure) {
+                            future.completeExceptionally(failure);
+                        } finally {
+                            pending.decrementAndGet();
                         }
+                    };
+                    try {
+                        world.getChunkAtAsync(cx, cz, true).whenComplete((chunk, loadError) -> {
+                            if (loadError != null || chunk == null) {
+                                settle.accept(loadError != null ? loadError : new IllegalStateException("Chunk not loaded"));
+                                return;
+                            }
+                            if (future.isDone()) {
+                                settle.accept(null);
+                                return;
+                            }
+                            try {
+                                scheduler.runAtLocation(chunkCenter, () -> {
+                                    try {
+                                        if (!future.isDone()) {
+                                            scanChunk(world, cx, cz, minX, minY, minZ, sizeX, sizeY, sizeZ,
+                                                    blockDataIds, dedup, palette, dedupLock, tileEntities, entities,
+                                                    performance.nbtTiles);
+                                        }
+                                        settle.accept(null);
+                                    } catch (final Throwable error) {
+                                        settle.accept(error);
+                                    }
+                                }, () -> settle.accept(new IllegalStateException("Region scheduler rejected chunk")));
+                            } catch (final Throwable error) {
+                                settle.accept(error);
+                            }
+                        });
+                    } catch (final Throwable error) {
+                        settle.accept(error);
                     }
-                });
-            }
-        }, 1L, 1L);
+                }
+            }, 1L, 1L);
+        } catch (final Throwable error) {
+            future.completeExceptionally(error);
+        }
 
         return future;
     }
@@ -158,9 +193,16 @@ public final class RegionScanner {
         }
     }
 
+    public void shutdown() {
+        closed = true;
+        for (final CompletableFuture<Snapshot> scan : active) {
+            scan.completeExceptionally(new IllegalStateException("Snapshot capture stopped for shutdown"));
+        }
+    }
+
     private void finishScan(@NotNull final CompletableFuture<Snapshot> future,
                             final int sizeX, final int sizeY, final int sizeZ,
-                            final long createdAt,
+                            final long createdAt, final Snapshot.Origin origin,
                             @NotNull final List<BlockData> palette,
                             @NotNull final int[] blockDataIds,
                             @NotNull final Map<Integer, byte[]> tileEntities,
@@ -177,7 +219,7 @@ public final class RegionScanner {
                 sizeX, sizeY, sizeZ, createdAt,
                 uniqueBlockData, blockDataIds,
                 new HashMap<>(tileEntities),
-                entities.toArray(new Snapshot.EntityPayload[0])
+                entities.toArray(new Snapshot.EntityPayload[0]), origin
         );
         snapshot.resolvePalette();
         future.complete(snapshot);
@@ -191,7 +233,7 @@ public final class RegionScanner {
                            @NotNull final List<BlockData> palette,
                            @NotNull final Object dedupLock,
                            @NotNull final Map<Integer, byte[]> tileEntities,
-                           @NotNull final List<Snapshot.EntityPayload> entities) {
+                           @NotNull final List<Snapshot.EntityPayload> entities, final boolean preferNbt) {
         final Chunk chunk;
         try {
             chunk = world.getChunkAt(chunkX, chunkZ);
@@ -221,31 +263,24 @@ public final class RegionScanner {
         }
 
         // Tile entities: iterate the chunk's tile list instead of getState() per block.
-        try {
-            for (final BlockState state : chunk.getTileEntities()) {
-                if (!(state instanceof TileState)) {
-                    continue;
-                }
-                final int x = state.getX();
-                final int y = state.getY();
-                final int z = state.getZ();
-                if (x < originX || x >= originX + sizeX
-                        || y < originY || y >= originY + sizeY
-                        || z < originZ || z >= originZ + sizeZ) {
-                    continue;
-                }
-                try {
-                    final byte[] payload = TileEntitySerializer.capture(state);
-                    if (payload != null) {
-                        final int flat = (x - originX) + sizeX * ((z - originZ) + sizeZ * (y - originY));
-                        tileEntities.put(flat, payload);
-                    }
-                } catch (final Throwable t) {
-                    plugin.getSLF4JLogger().warn("Tile entity capture failed at {},{},{}", x, y, z, t);
-                }
+        for (final BlockState state : chunk.getTileEntities()) {
+            if (!(state instanceof TileState)) {
+                continue;
             }
-        } catch (final Throwable t) {
-            plugin.getSLF4JLogger().warn("Tile entity scan failed in chunk {},{}", chunkX, chunkZ, t);
+            final int x = state.getX();
+            final int y = state.getY();
+            final int z = state.getZ();
+            if (x < originX || x >= originX + sizeX
+                    || y < originY || y >= originY + sizeY
+                    || z < originZ || z >= originZ + sizeZ) {
+                continue;
+            }
+            final byte[] payload = TileEntitySerializer.capture(state, preferNbt);
+            if (payload == null) {
+                throw new IllegalStateException("Could not capture " + state.getType() + " tile at " + x + "," + y + "," + z);
+            }
+            final int flat = (x - originX) + sizeX * ((z - originZ) + sizeZ * (y - originY));
+            tileEntities.put(flat, payload);
         }
 
         for (final Entity entity : chunk.getEntities()) {
@@ -253,15 +288,11 @@ public final class RegionScanner {
             if (loc.getBlockX() < originX || loc.getBlockX() >= originX + sizeX) continue;
             if (loc.getBlockY() < originY || loc.getBlockY() >= originY + sizeY) continue;
             if (loc.getBlockZ() < originZ || loc.getBlockZ() >= originZ + sizeZ) continue;
-            try {
-                final Snapshot.EntityPayload payload = EntitySerializer.capture(entity);
-                if (payload != null) {
-                    synchronized (entities) {
-                        entities.add(payload);
-                    }
+            final Snapshot.EntityPayload payload = EntitySerializer.capture(entity);
+            if (payload != null) {
+                synchronized (entities) {
+                    entities.add(payload);
                 }
-            } catch (final Throwable t) {
-                plugin.getSLF4JLogger().warn("Entity capture failed for {}", entity.getType(), t);
             }
         }
     }

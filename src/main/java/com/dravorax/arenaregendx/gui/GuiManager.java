@@ -163,14 +163,17 @@ public final class GuiManager implements Listener {
             return;
         }
         final int slot = event.getSlot();
-        switch (holder.type()) {
-            case MAIN -> MainMenu.handleClick(this, player, slot);
-            case ARENA_MANAGER -> ArenaManagerMenu.handleClick(this, player, slot, holder.page());
-            case SETTINGS -> SettingsMenu.handleClick(this, player, slot);
-            case PERFORMANCE -> PerformanceMenu.handleClick(this, player, slot);
-            case ARENA_EDIT -> com.dravorax.arenaregendx.gui.menus.ArenaEditMenu.handleClick(this, player, slot, holder.arenaName());
-            case HELP -> HelpMenu.handleClick(this, player, slot);
-        }
+        player.getScheduler().run(plugin, ignored -> {
+            if (player.getOpenInventory().getTopInventory().getHolder() != holder) return;
+            switch (holder.type()) {
+                case MAIN -> MainMenu.handleClick(this, player, slot);
+                case ARENA_MANAGER -> ArenaManagerMenu.handleClick(this, player, slot, holder.page());
+                case SETTINGS -> SettingsMenu.handleClick(this, player, slot);
+                case PERFORMANCE -> PerformanceMenu.handleClick(this, player, slot);
+                case ARENA_EDIT -> com.dravorax.arenaregendx.gui.menus.ArenaEditMenu.handleClick(this, player, slot, holder.arenaName());
+                case HELP -> HelpMenu.handleClick(this, player, slot);
+            }
+        }, null);
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)

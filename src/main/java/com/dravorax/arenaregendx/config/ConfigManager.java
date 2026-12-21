@@ -109,10 +109,15 @@ public final class ConfigManager {
      */
     public void saveArenas(@NotNull final FileConfiguration arenasConfig) {
         try {
-            arenasConfig.save(file("arenas.yml"));
+            saveArenasChecked(arenasConfig);
         } catch (final java.io.IOException e) {
             plugin.getSLF4JLogger().error("Could not save arenas.yml", e);
         }
+    }
+
+    public void saveArenasChecked(@NotNull final FileConfiguration arenasConfig) throws java.io.IOException {
+        com.dravorax.arenaregendx.util.AtomicFile.write(file("arenas.yml").toPath(),
+                arenasConfig.saveToString().getBytes(StandardCharsets.UTF_8));
     }
 
     /**

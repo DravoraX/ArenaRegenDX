@@ -39,7 +39,7 @@ import java.util.concurrent.CompletableFuture;
  * }
  *
  * // 2. Create an arena from two corners.
- * api.createArena("duel1", world, pos1, pos2).thenAccept(arena -> {
+ * api.createArena("duel1", world, pos1, pos2).thenCompose(arena -> {
  *     // 3. Capture a snapshot.
  *     return api.saveSnapshot("duel1");
  * }).thenCompose(meta -> {
@@ -136,16 +136,7 @@ public final class ArenaRegenAPI {
         if (arena == null) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("Arena not found: " + arenaName));
         }
-        final World world = org.bukkit.Bukkit.getWorld(arena.worldName());
-        if (world == null) {
-            return CompletableFuture.failedFuture(new IllegalStateException("World not loaded: " + arena.worldName()));
-        }
-        final Location min = new Location(world, arena.originX(), arena.originY(), arena.originZ());
-        final Location max = new Location(world,
-                arena.originX() + arena.sizeX() - 1,
-                arena.originY() + arena.sizeY() - 1,
-                arena.originZ() + arena.sizeZ() - 1);
-        return snapshotManager().saveSnapshot(arenaName, world, min, max);
+        return arenaManager().captureSnapshot(arena);
     }
 
     /**
@@ -156,7 +147,11 @@ public final class ArenaRegenAPI {
      * @return a future completed with the snapshot.
      */
     public @NotNull CompletableFuture<Snapshot> loadSnapshot(@NotNull final String arenaName, final long snapshotId) {
-        return snapshotManager().loadSnapshot(arenaName, snapshotId);
+        final Arena arena = arenaManager().getArena(arenaName);
+        if (arena == null) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Arena not found: " + arenaName));
+        }
+        return snapshotManager().loadSnapshot(arena.name(), snapshotId);
     }
 
     // -----------------------------------------------------------------------
@@ -200,8 +195,7 @@ public final class ArenaRegenAPI {
         if (arena == null) {
             return false;
         }
-        arena.addExclusion(zone);
-        arenaManager().saveArena(arena);
+        arenaManager().addExclusion(arena, zone);
         return true;
     }
 
@@ -213,11 +207,7 @@ public final class ArenaRegenAPI {
         if (arena == null) {
             return false;
         }
-        final boolean removed = arena.removeExclusion(zoneName);
-        if (removed) {
-            arenaManager().saveArena(arena);
-        }
-        return removed;
+        return arenaManager().removeExclusion(arena, zoneName);
     }
 
     // -----------------------------------------------------------------------

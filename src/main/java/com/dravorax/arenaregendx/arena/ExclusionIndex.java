@@ -90,4 +90,11 @@ public final class ExclusionIndex {
         }
         return false;
     }
+
+    /** Conservative intersection test for a whole-section skip. */
+    public boolean canIntersect(final int minX, final int minY, final int minZ,
+                                final int maxX, final int maxY, final int maxZ) {
+        return zones.length != 0 && minX <= unionMaxX && maxX >= unionMinX
+                && minY <= unionMaxY && maxY >= unionMinY && minZ <= unionMaxZ && maxZ >= unionMinZ;
+    }
 }

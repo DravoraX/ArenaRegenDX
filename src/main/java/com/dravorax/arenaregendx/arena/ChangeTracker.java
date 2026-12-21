@@ -51,9 +51,13 @@ public final class ChangeTracker {
 
     public void mark(@NotNull final String world, final int x, final int y, final int z) {
         if (!enabled) return;
-        final Arena arena = findArena(world, x, y, z);
-        if (arena == null || arena.isExcluded(x, y, z)) return;
-        dirty.computeIfAbsent(arena.name(), k -> ConcurrentHashMap.newKeySet()).add(pack(x, y, z));
+        final ArenaLookup finder = lookup;
+        if (finder == null) return;
+        for (final Arena arena : finder.find(world, x, y, z)) {
+            if (arena.isExcluded(x, y, z)) continue;
+            final Set<Long> blocks = dirty.computeIfAbsent(arena.name(), k -> ConcurrentHashMap.newKeySet());
+            if (blocks.size() < threshold(arena)) blocks.add(pack(x, y, z));
+        }
     }
 
     public void clear(@NotNull final String arenaName) {
@@ -70,7 +74,7 @@ public final class ChangeTracker {
             return null;
         }
         final int n = set.size();
-        if (n >= Math.max(512, (int) (arena.blockCount() * fullThreshold))) {
+        if (n >= threshold(arena)) {
             return null;
         }
         return new ArrayList<>(set);
@@ -107,13 +111,12 @@ public final class ChangeTracker {
         this.lookup = lookup;
     }
 
-    private @Nullable Arena findArena(@NotNull final String world, final int x, final int y, final int z) {
-        final ArenaLookup l = lookup;
-        return l == null ? null : l.find(world, x, y, z);
+    private int threshold(final Arena arena) {
+        return Math.min(65_536, Math.max(512, (int) (arena.blockCount() * fullThreshold)));
     }
 
     @FunctionalInterface
     public interface ArenaLookup {
-        @Nullable Arena find(@NotNull String world, int x, int y, int z);
+        @NotNull List<Arena> find(@NotNull String world, int x, int y, int z);
     }
 }

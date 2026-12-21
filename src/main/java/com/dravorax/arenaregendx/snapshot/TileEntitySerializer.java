@@ -16,6 +16,7 @@ import org.bukkit.block.Bell;
 import org.bukkit.block.BrewingStand;
 import org.bukkit.block.Chest;
 import org.bukkit.block.CommandBlock;
+import org.bukkit.block.Container;
 import org.bukkit.block.CreatureSpawner;
 import org.bukkit.block.EnchantingTable;
 import org.bukkit.block.EndGateway;
@@ -44,6 +45,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -51,8 +53,7 @@ import java.util.Map;
  *
  * <p>Each Bukkit {@link TileState} subtype that carries non-block-data state
  * (container contents, sign text, banner patterns, beacon effects, etc.) gets a
- * dedicated {@link Handler}. The registry is keyed by the simple class name so
- * serialisation survives Bukkit API refactors gracefully.</p>
+ * dedicated {@link Handler}. Fallback handlers are selected by Bukkit type.</p>
  *
  * <p><b>ItemStack serialisation</b>: Bukkit does not expose a public ItemStack
  * serialiser that preserves NBT, so we use {@link ItemStack#serialize()} for the
@@ -84,11 +85,15 @@ public final class TileEntitySerializer {
      *         nothing extra to capture for this block.
      */
     public static byte @Nullable [] capture(@NotNull final BlockState state) {
-        final byte[] nbt = TileNbt.wrap(state);
+        return capture(state, true);
+    }
+
+    public static byte @Nullable [] capture(@NotNull final BlockState state, final boolean preferNbt) {
+        final byte[] nbt = preferNbt ? TileNbt.wrap(state) : null;
         if (nbt != null) {
             return nbt;
         }
-        final Handler handler = HANDLERS.get(state.getClass().getName());
+        final Handler handler = handlerFor(state);
         if (handler == null) {
             return null;
         }
@@ -96,15 +101,14 @@ public final class TileEntitySerializer {
             final ByteArrayOutputStream bout = new ByteArrayOutputStream(128);
             final DataOutputStream out = new DataOutputStream(bout);
             // Write the type name for sanity-checking on restore.
-            final String typeName = state.getClass().getSimpleName();
-            SnapshotSerializer.writeVarInt(out, typeName.length());
-            out.write(typeName.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            final byte[] typeName = state.getClass().getSimpleName().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            SnapshotSerializer.writeVarInt(out, typeName.length);
+            out.write(typeName);
             handler.write(out, state);
             out.flush();
             return bout.toByteArray();
         } catch (final IOException e) {
-            // ByteArrayOutputStream does not throw IOException; defensive.
-            return null;
+            throw new IllegalStateException("Could not capture tile state for " + state.getType(), e);
         }
     }
 
@@ -119,25 +123,34 @@ public final class TileEntitySerializer {
      * @param payload the payload from {@link #capture}.
      */
     public static void restore(@NotNull final BlockState state, final byte @NotNull [] payload) {
-        if (TileNbt.restore(state, payload)) {
+        if (TileNbt.isNbt(payload)) {
+            if (!TileNbt.restore(state, payload)) {
+                throw new IllegalStateException("Could not restore tile NBT for " + state.getType());
+            }
             return;
         }
         try {
             final DataInputStream in = new DataInputStream(new java.io.ByteArrayInputStream(payload));
             final int nameLen = SnapshotSerializer.readVarInt(in);
+            if (nameLen <= 0 || nameLen > in.available()) {
+                throw new IOException("Invalid tile state type length");
+            }
             final byte[] nameBytes = new byte[nameLen];
             in.readFully(nameBytes);
             final String capturedType = new String(nameBytes, java.nio.charset.StandardCharsets.UTF_8);
             if (!capturedType.equals(state.getClass().getSimpleName())) {
-                // Type mismatch — silently skip to avoid corrupting the block.
-                return;
+                throw new IOException("Expected " + capturedType + " but found " + state.getClass().getSimpleName());
             }
-            final Handler handler = HANDLERS.get(state.getClass().getName());
-            if (handler != null) {
-                handler.read(in, state);
+            final Handler handler = handlerFor(state);
+            if (handler == null) {
+                throw new IOException("No fallback handler for " + capturedType);
+            }
+            handler.read(in, state);
+            if (!state.update(false, false)) {
+                throw new IOException("Block changed while applying tile state");
             }
         } catch (final IOException e) {
-            // ByteArrayInputStream does not throw; defensive.
+            throw new IllegalStateException("Could not restore tile state for " + state.getType(), e);
         }
     }
 
@@ -150,7 +163,7 @@ public final class TileEntitySerializer {
         void read(@NotNull DataInputStream in, @NotNull BlockState state) throws IOException;
     }
 
-    private static final Map<String, Handler> HANDLERS = new HashMap<>();
+    private static final Map<Class<? extends BlockState>, Handler> HANDLERS = new LinkedHashMap<>();
 
     static {
         // Inventory-backed containers (chests, barrels, shulkers, hoppers, dispensers, droppers).
@@ -184,15 +197,21 @@ public final class TileEntitySerializer {
         register(Bell.class, new NameableHandler());
     }
 
-    @SuppressWarnings("unchecked")
     private static void register(@NotNull final Class<? extends BlockState> clazz, @NotNull final Handler h) {
-        HANDLERS.put(clazz.getName(), h);
+        HANDLERS.put(clazz, h);
+    }
+
+    private static @Nullable Handler handlerFor(@NotNull final BlockState state) {
+        for (final var entry : HANDLERS.entrySet()) {
+            if (entry.getKey().isInstance(state)) {
+                return entry.getValue();
+            }
+        }
+        return null;
     }
 
     private static void registerInventoryHandlers() {
-        // All classes implementing InventoryHolder + Lockable + Nameable share the
-        // same inventory capture logic. We register by concrete class name because
-        // Bukkit's getState() returns the most-derived type.
+        // These tile types share the inventory capture logic.
         final Handler inv = new InventoryHandler();
         register(Chest.class, inv);
         register(org.bukkit.block.Barrel.class, inv);
@@ -229,7 +248,7 @@ public final class TileEntitySerializer {
             }
             // Inventory contents.
             if (state instanceof InventoryHolder holder) {
-                final Inventory inv = holder.getInventory();
+                final Inventory inv = inventory(holder);
                 final ItemStack[] contents = inv.getContents();
                 SnapshotSerializer.writeVarInt(out, contents.length);
                 for (final ItemStack item : contents) {
@@ -241,30 +260,39 @@ public final class TileEntitySerializer {
         }
 
         @Override public void read(@NotNull final DataInputStream in, @NotNull final BlockState state) throws IOException {
-            if (in.readBoolean() && state instanceof Nameable n) {
+            if (in.readBoolean()) {
                 final String name = readNullableString(in);
-                n.customName(name == null || name.isEmpty() ? null : com.dravorax.arenaregendx.util.ColorUtil.mini(name));
-            } else if (in.readBoolean()) {
-                readNullableString(in); // discard
+                if (state instanceof Nameable n) {
+                    n.customName(name == null || name.isEmpty() ? null : com.dravorax.arenaregendx.util.ColorUtil.mini(name));
+                }
             }
-            if (in.readBoolean() && state instanceof Lockable l) {
-                l.setLock(readNullableString(in));
-            } else if (in.readBoolean()) {
-                readNullableString(in); // discard
+            if (in.readBoolean()) {
+                final String lock = readNullableString(in);
+                if (state instanceof Lockable l) {
+                    l.setLock(lock == null || lock.isEmpty() ? null : lock);
+                }
             }
             if (state instanceof InventoryHolder holder) {
                 final int len = SnapshotSerializer.readVarInt(in);
+                final Inventory inv = inventory(holder);
+                if (len > inv.getSize()) {
+                    throw new IOException("Inventory size does not match tile state");
+                }
                 final ItemStack[] contents = new ItemStack[len];
                 for (int i = 0; i < len; i++) {
                     contents[i] = readItemStack(in);
                 }
-                holder.getInventory().setContents(contents);
+                inv.setContents(contents);
             } else {
                 final int len = SnapshotSerializer.readVarInt(in);
                 for (int i = 0; i < len; i++) {
                     readItemStack(in); // discard
                 }
             }
+        }
+
+        private static Inventory inventory(final InventoryHolder holder) {
+            return holder instanceof Container container ? container.getSnapshotInventory() : holder.getInventory();
         }
     }
 

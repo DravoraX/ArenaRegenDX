@@ -1,0 +1,6 @@
+name: ArenaRegenBenchmark
+version: '1'
+main: arena.benchmark.RestoreBenchmark
+api-version: '1.21'
+depend: [ArenaRegenDX]
+folia-supported: true

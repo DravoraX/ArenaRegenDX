@@ -25,8 +25,4 @@ delta-storage: true
 # automatically after each save.
 max-snapshots-per-arena: 10
 
-# Write snapshots to disk on a background thread (never blocks the server thread).
-async-disk-write: true
-
-# Size of the per-write byte buffer (bytes). Larger = fewer syscalls for big files.
-write-buffer-size: 65536
+# Snapshot files are written atomically by a background worker.

@@ -152,6 +152,11 @@ public final class Arena {
         this.snapshotCount++;
     }
 
+    void setSnapshotStats(final long snapshotId, final long count) {
+        latestSnapshotId = snapshotId;
+        snapshotCount = count;
+    }
+
     public void markRegenerated() {
         this.lastRegeneratedAt = System.currentTimeMillis();
         this.status = ArenaStatus.READY;

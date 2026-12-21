@@ -26,6 +26,8 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.Map;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -52,7 +54,7 @@ public final class BlockInteractListener implements Listener {
         if (!plugin.configManager().general().autoRegenOnExplosion) {
             return;
         }
-        handleDamage(event.blockList(), event.getLocation());
+        handleDamage(event.blockList(), null);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -76,7 +78,7 @@ public final class BlockInteractListener implements Listener {
         if (!plugin.configManager().general().autoRegenOnPiston) {
             return;
         }
-        handleDamage(event.getBlocks(), event.getBlock().getLocation());
+        handlePiston(event.getBlock(), event.getBlocks(), event.getDirection(), false);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -84,44 +86,51 @@ public final class BlockInteractListener implements Listener {
         if (!plugin.configManager().general().autoRegenOnPiston) {
             return;
         }
-        handleDamage(event.getBlocks(), event.getBlock().getLocation());
+        handlePiston(event.getBlock(), event.getBlocks(), event.getDirection(), true);
     }
 
-    private void handleDamage(@NotNull final List<Block> blocks, @NotNull final Location epicenter) {
-        // Prefer an arena that actually contains damaged blocks — epicenter alone
-        // can sit outside the cuboid (e.g. TNT just above the roof).
-        for (final Block b : blocks) {
-            final Arena candidate = findArenaAt(b.getLocation());
-            if (candidate != null && !candidate.isExcluded(b.getX(), b.getY(), b.getZ())) {
-                triggerAutoRegen(candidate);
-                return;
-            }
+    private void handlePiston(final Block piston, final List<Block> moved,
+                              final org.bukkit.block.BlockFace facing, final boolean retract) {
+        final Set<Arena> affected = new HashSet<>();
+        collect(affected, piston.getLocation());
+        collect(affected, piston.getRelative(facing).getLocation());
+        final var direction = retract ? facing.getOppositeFace() : facing;
+        for (final Block block : moved) {
+            collect(affected, block.getLocation());
+            collect(affected, block.getRelative(direction).getLocation());
         }
-        final Arena atEpicenter = findArenaAt(epicenter);
-        if (atEpicenter != null) {
-            triggerAutoRegen(atEpicenter);
-        }
+        affected.forEach(this::triggerAutoRegen);
     }
 
-    private @Nullable Arena findArenaAt(@NotNull final Location loc) {
-        if (loc.getWorld() == null) {
-            return null;
+    private void handleDamage(@NotNull final List<Block> blocks, @Nullable final Location damagedSource) {
+        final Set<Arena> affected = new HashSet<>();
+        for (final Block block : blocks) collect(affected, block.getLocation());
+        if (damagedSource != null) collect(affected, damagedSource);
+        affected.forEach(this::triggerAutoRegen);
+    }
+
+    private void collect(final Set<Arena> affected, final Location loc) {
+        if (loc.getWorld() == null) return;
+        final int x = loc.getBlockX(), y = loc.getBlockY(), z = loc.getBlockZ();
+        for (final Arena arena : arenaManager.findContainingAll(loc.getWorld().getName(), x, y, z)) {
+            if (!arena.isExcluded(x, y, z)) affected.add(arena);
         }
-        return arenaManager.findContaining(loc.getWorld().getName(),
-                loc.getBlockX(), loc.getBlockY(), loc.getBlockZ());
     }
 
     private void triggerAutoRegen(@NotNull final Arena arena) {
-        if (regenManager.isRegenerating(arena.name())) {
+        if (!plugin.configManager().performance().autoMatchRegen || arena.latestSnapshotId() <= 0
+                || regenManager.isRegenerating(arena.name())) {
             return;
         }
         final long now = System.currentTimeMillis();
         final int cooldownSec = Math.max(0, plugin.configManager().performance().regenCountdownSeconds);
-        final Long last = lastTrigger.get(arena.name());
-        if (last != null && now - last < cooldownSec * 1000L) {
-            return;
-        }
-        lastTrigger.put(arena.name(), now);
+        final var triggered = new java.util.concurrent.atomic.AtomicBoolean();
+        lastTrigger.compute(arena.name(), (name, last) -> {
+            if (last != null && now - last < cooldownSec * 1000L) return last;
+            triggered.set(true);
+            return now;
+        });
+        if (!triggered.get()) return;
         plugin.getSLF4JLogger().info("Auto-regenerating arena '{}' after arena damage.", arena.name());
         final RegenMode mode = arena.asyncRegen() ? RegenMode.LAYER_BY_LAYER : RegenMode.INSTANT;
         final Settings.GeneralSettings general = plugin.configManager().general();
@@ -129,9 +138,6 @@ public final class BlockInteractListener implements Listener {
                 .whenComplete((task, err) -> {
                     if (err != null) {
                         plugin.getSLF4JLogger().warn("Auto-regen failed for '{}'", arena.name(), err);
-                        if (arena.status() == com.dravorax.arenaregendx.arena.ArenaStatus.REGENERATING) {
-                            arena.setStatus(com.dravorax.arenaregendx.arena.ArenaStatus.ERROR);
-                        }
                     }
                 });
     }

@@ -24,11 +24,11 @@ import java.util.zip.InflaterInputStream;
 /**
  * Binary (de)serialiser for {@link Snapshot}.
  *
- * <h2>On-disk format (version 1)</h2>
+ * <h2>On-disk format (versions 1 and 2)</h2>
  * <pre>
- *   Header (16 bytes):
+ *   Header (28 bytes):
  *     magic       : 4 bytes  "SARP"
- *     version     : 1 byte   = 1
+ *     version     : 1 byte   = 1 or 2
  *     flags       : 1 byte   bit0: compressed
  *     compression : 1 byte   0=none, 1=gzip, 2=zlib
  *     reserved    : 1 byte   = 0
@@ -83,7 +83,8 @@ public final class SnapshotSerializer {
     public static final int LEGACY_MAGIC = 0x53415250; // 'S','A','R','P'
 
     /** Current format version. Bump on incompatible changes. */
-    public static final int VERSION = 1;
+    public static final int VERSION = 2;
+    private static final int LEGACY_VERSION = 1;
 
     /** Flag bit: payload is compressed. */
     public static final int FLAG_COMPRESSED = 0x01;
@@ -91,6 +92,12 @@ public final class SnapshotSerializer {
     public static final int COMPRESSION_NONE = 0;
     public static final int COMPRESSION_GZIP = 1;
     public static final int COMPRESSION_ZLIB = 2;
+
+    static final int MAX_BLOCKS = 100_000_000;
+    private static final int MAX_RECORDS = 1_000_000;
+    private static final int MAX_STRING_BYTES = 16_384;
+    private static final int MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
+    private static final int MAX_AUXILIARY_BYTES = 256 * 1024 * 1024;
 
     private SnapshotSerializer() {
         // static utility
@@ -116,7 +123,7 @@ public final class SnapshotSerializer {
         // Write header directly (uncompressed).
         final DataOutputStream header = new DataOutputStream(byteOut);
         header.writeInt(MAGIC);
-        header.writeByte(VERSION);
+        header.writeByte(snapshot.origin() == null ? LEGACY_VERSION : VERSION);
         header.writeByte(compression == COMPRESSION_NONE ? 0 : FLAG_COMPRESSED);
         header.writeByte(compression);
         header.writeByte(0); // reserved
@@ -152,6 +159,14 @@ public final class SnapshotSerializer {
 
     private static void writeBody(@NotNull final DataOutputStream out,
                                   @NotNull final Snapshot s) throws IOException {
+        final Snapshot.Origin origin = s.origin();
+        if (origin != null) {
+            out.writeLong(origin.worldId().getMostSignificantBits());
+            out.writeLong(origin.worldId().getLeastSignificantBits());
+            out.writeInt(origin.x());
+            out.writeInt(origin.y());
+            out.writeInt(origin.z());
+        }
         // 1. Unique block data strings.
         final String[] uniq = s.uniqueBlockData();
         writeVarInt(out, uniq.length);
@@ -235,7 +250,7 @@ public final class SnapshotSerializer {
             throw new IOException("Invalid snapshot file: bad magic 0x" + Integer.toHexString(magic));
         }
         final int version = in.readUnsignedByte();
-        if (version != VERSION) {
+        if (version != VERSION && version != LEGACY_VERSION) {
             throw new IOException("Unsupported snapshot version: " + version);
         }
         final int flags = in.readUnsignedByte();
@@ -262,11 +277,17 @@ public final class SnapshotSerializer {
         } else {
             throw new IOException("Unknown compression type: " + compression);
         }
-        final DataInputStream bodyIn = new DataInputStream(body);
-        try {
-            return readBody(bodyIn, sizeX, sizeY, sizeZ, createdAt);
+        try (final DataInputStream bodyIn = new DataInputStream(body)) {
+            final Snapshot.Origin origin = version == VERSION
+                    ? new Snapshot.Origin(new java.util.UUID(bodyIn.readLong(), bodyIn.readLong()),
+                            bodyIn.readInt(), bodyIn.readInt(), bodyIn.readInt()) : null;
+            final Snapshot snapshot = readBody(bodyIn, sizeX, sizeY, sizeZ, createdAt, origin);
+            // A read past the last record validates the GZIP/ZLIB trailer.
+            if (bodyIn.read() != -1) {
+                throw new IOException("Unexpected data after snapshot body");
+            }
+            return snapshot;
         } finally {
-            try { bodyIn.close(); } catch (final IOException ignored) {}
             if (inflater != null) {
                 inflater.end();
             }
@@ -275,25 +296,24 @@ public final class SnapshotSerializer {
 
     private static @NotNull Snapshot readBody(@NotNull final DataInputStream in,
                                               final int sizeX, final int sizeY, final int sizeZ,
-                                              final long createdAt) throws IOException {
+                                              final long createdAt, final Snapshot.Origin origin) throws IOException {
         // 1. Unique block data strings.
-        final int uniqCount = readVarInt(in);
+        final int totalBlocks = checkedBlockCount(sizeX, sizeY, sizeZ);
+        final int uniqCount = readBounded(in, 1, Math.min(totalBlocks, MAX_RECORDS), "palette size");
+        final PayloadBudget byteBudget = new PayloadBudget();
         final String[] uniq = new String[uniqCount];
         for (int i = 0; i < uniqCount; i++) {
-            final int len = readVarInt(in);
-            final byte[] b = new byte[len];
-            in.readFully(b);
+            final byte[] b = byteBudget.read(in, MAX_STRING_BYTES);
             uniq[i] = new String(b, java.nio.charset.StandardCharsets.UTF_8);
         }
 
         // 2. RLE-decoded block array.
-        final int totalBlocks = sizeX * sizeY * sizeZ;
         final int[] ids = new int[totalBlocks];
-        final int runCount = readVarInt(in);
+        final int runCount = readBounded(in, 1, totalBlocks, "run count");
         int pos = 0;
         for (int r = 0; r < runCount; r++) {
-            final int dataId = readVarInt(in);
-            final int len = readVarInt(in);
+            final int dataId = readBounded(in, 0, uniqCount - 1, "palette index");
+            final int len = readBounded(in, 1, totalBlocks - pos, "run length");
             // Fill the run.
             java.util.Arrays.fill(ids, pos, pos + len, dataId);
             pos += len;
@@ -303,36 +323,64 @@ public final class SnapshotSerializer {
         }
 
         // 3. Tile entities.
-        final int tileCount = readVarInt(in);
-        final Map<Integer, byte[]> tiles = new HashMap<>(tileCount * 2);
+        final int tileCount = readBounded(in, 0, Math.min(totalBlocks, MAX_RECORDS), "tile count");
+        final Map<Integer, byte[]> tiles = new HashMap<>();
         for (int i = 0; i < tileCount; i++) {
-            final int flatIndex = readVarInt(in);
-            final int payloadLen = readVarInt(in);
-            final byte[] payload = new byte[payloadLen];
-            in.readFully(payload);
-            tiles.put(flatIndex, payload);
+            final int flatIndex = readBounded(in, 0, totalBlocks - 1, "tile position");
+            final byte[] payload = byteBudget.read(in, MAX_PAYLOAD_BYTES);
+            if (tiles.putIfAbsent(flatIndex, payload) != null) {
+                throw new IOException("Repeated tile position " + flatIndex);
+            }
         }
 
         // 4. Entities.
-        final int entityCount = readVarInt(in);
+        final int entityCount = readBounded(in, 0, MAX_RECORDS, "entity count");
         final Snapshot.EntityPayload[] entities = new Snapshot.EntityPayload[entityCount];
         for (int i = 0; i < entityCount; i++) {
-            final int typeLen = readVarInt(in);
-            final byte[] tb = new byte[typeLen];
-            in.readFully(tb);
+            final byte[] tb = byteBudget.read(in, MAX_STRING_BYTES);
             final String type = new String(tb, java.nio.charset.StandardCharsets.UTF_8);
             final double x = in.readDouble();
             final double y = in.readDouble();
             final double z = in.readDouble();
             final float yaw = in.readFloat();
             final float pitch = in.readFloat();
-            final int payloadLen = readVarInt(in);
-            final byte[] payload = new byte[payloadLen];
-            in.readFully(payload);
+            if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
+                    || !Float.isFinite(yaw) || !Float.isFinite(pitch)) {
+                throw new IOException("Invalid decorative entity location");
+            }
+            final byte[] payload = byteBudget.read(in, MAX_PAYLOAD_BYTES);
             entities[i] = new Snapshot.EntityPayload(type, x, y, z, yaw, pitch, payload);
         }
 
-        return new Snapshot(sizeX, sizeY, sizeZ, createdAt, uniq, ids, tiles, entities);
+        return new Snapshot(sizeX, sizeY, sizeZ, createdAt, uniq, ids, tiles, entities, origin);
+    }
+
+    static int checkedBlockCount(final int x, final int y, final int z) throws IOException {
+        if (x <= 0 || y <= 0 || z <= 0 || (long) x * y > MAX_BLOCKS / z) {
+            throw new IOException("Invalid snapshot dimensions " + x + "×" + y + "×" + z);
+        }
+        return x * y * z;
+    }
+
+    private static int readBounded(final DataInputStream in, final int min, final int max, final String name)
+            throws IOException {
+        final int value = readVarInt(in);
+        if (value < min || value > max) {
+            throw new IOException("Invalid snapshot " + name + ": " + value);
+        }
+        return value;
+    }
+
+    private static final class PayloadBudget {
+        private int remaining = MAX_AUXILIARY_BYTES;
+
+        byte[] read(final DataInputStream in, final int limit) throws IOException {
+            final int length = readBounded(in, 1, Math.min(limit, remaining), "record length");
+            remaining -= length;
+            final byte[] data = new byte[length];
+            in.readFully(data);
+            return data;
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -354,14 +402,17 @@ public final class SnapshotSerializer {
 
     public static int readVarInt(@NotNull final DataInputStream in) throws IOException {
         int result = 0;
-        int shift = 0;
-        int b;
-        do {
-            b = in.readUnsignedByte();
+        for (int shift = 0; shift < 35; shift += 7) {
+            final int b = in.readUnsignedByte();
+            if (shift == 28 && (b & 0xf8) != 0) {
+                break;
+            }
             result |= (b & 0x7F) << shift;
-            shift += 7;
-        } while ((b & 0x80) != 0 && shift < 35);
-        return result;
+            if ((b & 0x80) == 0) {
+                return result;
+            }
+        }
+        throw new IOException("Invalid snapshot variable-length integer");
     }
 
     /** Read only the header from a byte array (without decompressing the body). */
@@ -379,6 +430,10 @@ public final class SnapshotSerializer {
         final int sizeX = in.readInt();
         final int sizeY = in.readInt();
         final int sizeZ = in.readInt();
+        if (version != VERSION && version != LEGACY_VERSION) {
+            throw new IOException("Unsupported snapshot version: " + version);
+        }
+        checkedBlockCount(sizeX, sizeY, sizeZ);
         return new HeaderInfo(version, flags, compression, createdAt, sizeX, sizeY, sizeZ);
     }
 

@@ -86,7 +86,7 @@ public final class Settings {
         public final int parallelChunks;
         public final boolean nmsWrites;
         public final boolean nbtTiles;
-        public final boolean progressBar;
+        public final boolean actionBarProgress;
         /** Global restore throughput multiplier (percent). 100 = default. */
         public final int regenSpeedPercent;
 
@@ -99,7 +99,7 @@ public final class Settings {
                                     final boolean skipUnchangedTiles, final boolean dirtyTracking,
                                     final double dirtyFullThreshold, final int parallelChunks,
                                     final boolean nmsWrites, final boolean nbtTiles,
-                                    final boolean progressBar, final int regenSpeedPercent) {
+                                    final boolean actionBarProgress, final int regenSpeedPercent) {
             this.maxBlockBudget = maxBlockBudget;
             this.tpsFull = tpsFull;
             this.tpsThrottle = tpsThrottle;
@@ -118,7 +118,7 @@ public final class Settings {
             this.parallelChunks = parallelChunks;
             this.nmsWrites = nmsWrites;
             this.nbtTiles = nbtTiles;
-            this.progressBar = progressBar;
+            this.actionBarProgress = actionBarProgress;
             this.regenSpeedPercent = regenSpeedPercent;
         }
 
@@ -142,7 +142,7 @@ public final class Settings {
                     Math.max(1, c.getInt("parallel-chunks", 4)),
                     c.getBoolean("nms-writes", true),
                     c.getBoolean("nbt-tiles", true),
-                    c.getBoolean("progress-bar", true),
+                    c.isSet("action-bar-progress") ? c.getBoolean("action-bar-progress") : c.getBoolean("progress-bar", true),
                     Math.max(10, Math.min(500, c.getInt("regen-speed-percent", 100)))
             );
         }

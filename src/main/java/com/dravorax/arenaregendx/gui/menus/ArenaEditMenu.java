@@ -205,43 +205,15 @@ public final class ArenaEditMenu {
                     player.sendMessage(ColorUtil.mini("<red>" + ColorUtil.smallCaps("missing permission")));
                     return;
                 }
-                if (gm.regenManager().isRegenerating(arena.name())
-                        || arena.status() == com.dravorax.arenaregendx.arena.ArenaStatus.REGENERATING
-                        || arena.status() == com.dravorax.arenaregendx.arena.ArenaStatus.SAVING) {
-                    player.sendMessage(ColorUtil.mini("<red>" + ColorUtil.smallCaps("busy — try again shortly")));
-                    return;
-                }
                 player.closeInventory();
-                final var world = org.bukkit.Bukkit.getWorld(arena.worldName());
-                if (world == null) {
-                    player.sendMessage(ColorUtil.mini("<red>" + ColorUtil.smallCaps("world not loaded")));
-                    return;
-                }
-                final var min = new org.bukkit.Location(world, arena.originX(), arena.originY(), arena.originZ());
-                final var max = new org.bukkit.Location(world,
-                        arena.originX() + arena.sizeX() - 1,
-                        arena.originY() + arena.sizeY() - 1,
-                        arena.originZ() + arena.sizeZ() - 1);
                 player.sendMessage(ColorUtil.mini("<dark_gray>› <gold>"
                         + ColorUtil.smallCaps("saving ") + "<aqua>" + arena.name()));
-                arena.setStatus(com.dravorax.arenaregendx.arena.ArenaStatus.SAVING);
-                gm.plugin().snapshotManager().saveSnapshot(arena.name(), world, min, max).thenAccept(meta -> {
-                    gm.plugin().scheduler().runGlobal(() -> {
-                        if (gm.arenaManager().getArena(arena.name()) == null) return;
-                        arena.onSnapshotSaved(meta.snapshotId());
-                        arena.setStatus(com.dravorax.arenaregendx.arena.ArenaStatus.READY);
-                        gm.arenaManager().saveArena(arena);
-                    });
+                gm.arenaManager().captureSnapshot(arena).thenAccept(meta -> {
                     gm.plugin().scheduler().runAtEntity(player, () -> player.sendMessage(ColorUtil.mini(
                             "<dark_gray>› <green>" + ColorUtil.smallCaps("saved ") + "<aqua>#" + meta.snapshotId())));
                 }).exceptionally(t -> {
-                    gm.plugin().scheduler().runGlobal(() -> {
-                        if (gm.arenaManager().getArena(arena.name()) != null) {
-                            arena.setStatus(com.dravorax.arenaregendx.arena.ArenaStatus.ERROR);
-                        }
-                    });
-                    gm.plugin().scheduler().runAtEntity(player, () -> player.sendMessage(ColorUtil.mini(
-                            "<red>" + ColorUtil.smallCaps("save failed"))));
+                    gm.plugin().scheduler().runAtEntity(player, () -> player.sendMessage(
+                            net.kyori.adventure.text.Component.text("Snapshot save failed. " + t.getMessage())));
                     return null;
                 });
             }
@@ -249,7 +221,7 @@ public final class ArenaEditMenu {
                 player.closeInventory();
                 gm.plugin().selectionVisualizer().showArenaPreview(player, arena);
                 player.sendMessage(ColorUtil.mini("<dark_gray>› <aqua>"
-                        + ColorUtil.smallCaps("showing full wall dust")));
+                        + ColorUtil.smallCaps("showing arena outline")));
             }
             case SLOT_DELETE -> {
                 if (!player.hasPermission("arenaregendx.delete") && !player.hasPermission("arenaregendx.admin")) {
@@ -260,10 +232,16 @@ public final class ArenaEditMenu {
                 if (arena.name().equals(waiting)) {
                     pendingDelete.remove(player.getUniqueId());
                     player.closeInventory();
-                    if (gm.arenaManager().deleteArena(arena.name())) {
-                        player.sendMessage(ColorUtil.mini("<dark_gray>› <red>"
-                                + ColorUtil.smallCaps("deleted ") + "<aqua>" + arena.name()));
-                    }
+                    gm.plugin().scheduler().runAsync(() -> {
+                        try {
+                            gm.arenaManager().deleteArena(arena);
+                            gm.plugin().scheduler().runAtEntity(player, () -> player.sendMessage(ColorUtil.mini(
+                                    "<red>" + ColorUtil.smallCaps("deleted ") + "<aqua>" + arena.name())));
+                        } catch (final RuntimeException error) {
+                            gm.plugin().scheduler().runAtEntity(player, () -> player.sendMessage(
+                                    net.kyori.adventure.text.Component.text("Delete failed. " + error.getMessage())));
+                        }
+                    });
                 } else {
                     pendingDelete.put(player.getUniqueId(), arena.name());
                     player.sendMessage(ColorUtil.mini("<dark_gray>› <red>"
@@ -287,14 +265,7 @@ public final class ArenaEditMenu {
             return;
         }
         final boolean safe = !player.hasPermission("arenaregendx.bypass");
-        player.sendMessage(ColorUtil.mini("<dark_gray>› <gold>"
-                + ColorUtil.smallCaps("restoring ") + "<aqua>" + arena.name()
-                + " <gray>(" + ColorUtil.smallCaps(mode.name().replace('_', ' ')) + ")"));
-        gm.regenManager().regen(arena.name(), mode, safe, false).thenAccept(task -> {
-            gm.plugin().scheduler().runAtEntity(player, () -> player.sendMessage(ColorUtil.mini(
-                    "<dark_gray>› <green>" + ColorUtil.smallCaps("done. ") + "<white>" + task.blocksApplied()
-                            + " <green>" + ColorUtil.smallCaps("written"))));
-        }).exceptionally(t -> {
+        gm.regenManager().regenSnapshot(arena.name(), mode, safe, 0L, player).exceptionally(t -> {
             gm.plugin().scheduler().runAtEntity(player, () -> player.sendMessage(ColorUtil.mini(
                     "<red>" + ColorUtil.smallCaps("regen failed"))));
             return null;
