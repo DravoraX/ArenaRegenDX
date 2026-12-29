@@ -233,8 +233,11 @@ public final class GuiManager implements Listener {
     public void shutdown() {
         for (final UUID id : sessions.keySet()) {
             final Player p = plugin.getServer().getPlayer(id);
-            if (p != null) {
-                plugin.scheduler().runAtEntity(p, p::closeInventory);
+            com.dravorax.arenaregendx.gui.menus.ArenaEditMenu.clearPending(id);
+            // Bukkit rejects new scheduled tasks during disable.
+            if (p != null && org.bukkit.Bukkit.isOwnedByCurrentRegion(p)
+                    && p.getOpenInventory().getTopInventory().getHolder() instanceof GuiHolder) {
+                p.closeInventory();
             }
         }
         sessions.clear();

@@ -13,7 +13,7 @@ import com.dravorax.arenaregendx.scheduler.TaskHandle;
 import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.World;
-import org.bukkit.block.Block;
+import com.dravorax.arenaregendx.nms.ChunkSections;
 import org.bukkit.block.BlockState;
 import org.bukkit.block.TileState;
 import org.bukkit.block.data.BlockData;
@@ -106,7 +106,9 @@ public final class RegionScanner {
         final AtomicInteger cursor = new AtomicInteger();
         final AtomicInteger pending = new AtomicInteger();
         final Settings.PerformanceSettings performance = perfSupplier.get();
-        final int batchSize = Math.max(1, performance.chunkBatchSize);
+        final int batchSize = Math.clamp(performance.chunkBatchSize, 1, 32);
+        // Reuse only a window of offsets, even for arenas spanning thousands of chunks.
+        final int[] offsets = new int[batchSize];
         final long createdAt = System.currentTimeMillis();
         final TaskHandle[] handle = new TaskHandle[1];
 
@@ -117,12 +119,30 @@ public final class RegionScanner {
                     return;
                 }
                 if (pending.get() != 0) return;
+                // No region owns these slots while pending is zero.
+                if (offsets[0] < 0) {
+                    boolean complete = true;
+                    for (int i = 0; i < Math.min(batchSize, totalChunks - cursor.get()); i++) {
+                        if (offsets[i] >= 0) complete = false;
+                    }
+                    if (complete) {
+                        cursor.addAndGet(batchSize);
+                        java.util.Arrays.fill(offsets, 0);
+                    }
+                }
                 final int start = cursor.get();
                 final int end = Math.min(totalChunks, start + batchSize);
                 if (start == end) return;
-                cursor.set(end);
+                final long budget = plugin.tpsMonitor().adaptiveNanosBudget()
+                        / Math.max(1, active.size() + (plugin.regenManager().isRegenerating() ? 1 : 0));
+                final Map<Thread, Long> deadlines = new ConcurrentHashMap<>();
                 pending.set(end - start);
                 for (int i = start; i < end; i++) {
+                    final int slot = i - start;
+                    if (offsets[slot] < 0) {
+                        pending.decrementAndGet();
+                        continue;
+                    }
                     final int cx = minChunkX + i % chunksX;
                     final int cz = minChunkZ + i / chunksX;
                     final Location chunkCenter = new Location(world, (cx << 4) + 8, minY, (cz << 4) + 8);
@@ -133,7 +153,7 @@ public final class RegionScanner {
                             if (error != null) {
                                 future.completeExceptionally(new IllegalStateException(
                                         "Snapshot capture failed at chunk " + cx + "," + cz, error));
-                            } else if (remaining.decrementAndGet() == 0 && !future.isDone()) {
+                            } else if (offsets[slot] < 0 && remaining.decrementAndGet() == 0 && !future.isDone()) {
                                 finishScan(future, sizeX, sizeY, sizeZ, createdAt, origin,
                                         palette, blockDataIds, tileEntities, entities, dedupLock);
                             }
@@ -157,9 +177,14 @@ public final class RegionScanner {
                                 scheduler.runAtLocation(chunkCenter, () -> {
                                     try {
                                         if (!future.isDone()) {
-                                            scanChunk(world, cx, cz, minX, minY, minZ, sizeX, sizeY, sizeZ,
-                                                    blockDataIds, dedup, palette, dedupLock, tileEntities, entities,
-                                                    performance.nbtTiles);
+                                            final long now = System.nanoTime();
+                                            final long deadline = deadlines.computeIfAbsent(Thread.currentThread(),
+                                                    thread -> now + budget);
+                                            if (now < deadline && world.isChunkLoaded(cx, cz)) {
+                                                offsets[slot] = scanChunk(world, cx, cz, minX, minY, minZ, sizeX, sizeY, sizeZ,
+                                                        blockDataIds, dedup, palette, dedupLock, tileEntities, entities,
+                                                        performance.nbtTiles, offsets[slot], deadline);
+                                            }
                                         }
                                         settle.accept(null);
                                     } catch (final Throwable error) {
@@ -179,6 +204,7 @@ public final class RegionScanner {
             future.completeExceptionally(error);
         }
 
+        future.whenComplete((snapshot, failure) -> cancelDriver(handle));
         return future;
     }
 
@@ -225,7 +251,7 @@ public final class RegionScanner {
         future.complete(snapshot);
     }
 
-    private void scanChunk(@NotNull final World world, final int chunkX, final int chunkZ,
+    private int scanChunk(@NotNull final World world, final int chunkX, final int chunkZ,
                            final int originX, final int originY, final int originZ,
                            final int sizeX, final int sizeY, final int sizeZ,
                            final int[] blockDataIds,
@@ -233,7 +259,8 @@ public final class RegionScanner {
                            @NotNull final List<BlockData> palette,
                            @NotNull final Object dedupLock,
                            @NotNull final Map<Integer, byte[]> tileEntities,
-                           @NotNull final List<Snapshot.EntityPayload> entities, final boolean preferNbt) {
+                           @NotNull final List<Snapshot.EntityPayload> entities, final boolean preferNbt,
+                           int offset, final long deadline) {
         final Chunk chunk;
         try {
             chunk = world.getChunkAt(chunkX, chunkZ);
@@ -246,21 +273,31 @@ public final class RegionScanner {
         final int blockEndX = Math.min(originX + sizeX - 1, (chunkX << 4) + 15);
         final int blockStartZ = Math.max(originZ, chunkZ << 4);
         final int blockEndZ = Math.min(originZ + sizeZ - 1, (chunkZ << 4) + 15);
-        final int blockStartY = originY;
-        final int blockEndY = originY + sizeY - 1;
-
-        for (int y = blockStartY; y <= blockEndY; y++) {
-            for (int z = blockStartZ; z <= blockEndZ; z++) {
-                final int rz = z - originZ;
-                final int rowBase = sizeX * (rz + sizeZ * (y - originY));
-                for (int x = blockStartX; x <= blockEndX; x++) {
-                    final Block block = chunk.getBlock(x & 15, y, z & 15);
-                    final BlockData data = block.getBlockData();
-                    final int dataId = intern(data, dedup, palette, dedupLock);
-                    blockDataIds[(x - originX) + rowBase] = dataId;
+        final int width = blockEndX - blockStartX + 1;
+        final int depth = blockEndZ - blockStartZ + 1;
+        final int count = width * depth * sizeY;
+        final ChunkSections reader = com.dravorax.arenaregendx.regen.FastBlockWriter.nmsEnabled()
+                ? ChunkSections.read(chunk, world.getMinHeight()) : null;
+        Object previous = null;
+        int dataId = -1;
+        final int start = offset;
+        while (offset < count) {
+            if (offset > start && System.nanoTime() >= deadline) return offset;
+            final int y = originY + offset / (width * depth);
+            final int z = blockStartZ + offset / width % depth;
+            final int rowBase = sizeX * (z - originZ + sizeZ * (y - originY));
+            for (int x = blockStartX; x <= blockEndX; x++) {
+                final Object state = reader == null ? null : reader.stateAt(x, y, z);
+                if (state == null || previous != state) {
+                    final BlockData data = chunk.getBlock(x & 15, y, z & 15).getBlockData();
+                    dataId = intern(data, dedup, palette, dedupLock);
+                    previous = state;
                 }
+                blockDataIds[(x - originX) + rowBase] = dataId;
             }
+            offset += width;
         }
+        if (offset > start && System.nanoTime() >= deadline) return offset;
 
         // Tile entities: iterate the chunk's tile list instead of getState() per block.
         for (final BlockState state : chunk.getTileEntities()) {
@@ -295,6 +332,7 @@ public final class RegionScanner {
                 }
             }
         }
+        return -1;
     }
 
     private int intern(@NotNull final BlockData data,

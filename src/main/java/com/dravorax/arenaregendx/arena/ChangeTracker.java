@@ -7,7 +7,6 @@
 package com.dravorax.arenaregendx.arena;
 
 import org.bukkit.Location;
-import org.bukkit.World;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -28,12 +27,32 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class ChangeTracker {
 
-    private final ConcurrentHashMap<String, Set<Long>> dirty = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Changes> dirty = new ConcurrentHashMap<>();
+
+    private static final class Changes {
+        private Set<Long> blocks = new java.util.HashSet<>();
+        private int count;
+
+        synchronized void mark(final long packed, final int limit) {
+            if (blocks == null) return;
+            blocks.add(packed);
+            count = blocks.size();
+            // Retain only the count. Raising the threshold later cannot recover dropped events.
+            if (count >= limit) blocks = null;
+        }
+
+        synchronized int count() { return count; }
+
+        synchronized List<Long> snapshot(final int limit) {
+            return blocks == null || count == 0 || count >= limit ? null : new ArrayList<>(blocks);
+        }
+    }
     private volatile boolean enabled = true;
     private volatile double fullThreshold = 0.35;
 
     public void setEnabled(final boolean enabled) {
         this.enabled = enabled;
+        if (!enabled) dirty.clear();
     }
 
     public boolean enabled() {
@@ -55,8 +74,7 @@ public final class ChangeTracker {
         if (finder == null) return;
         for (final Arena arena : finder.find(world, x, y, z)) {
             if (arena.isExcluded(x, y, z)) continue;
-            final Set<Long> blocks = dirty.computeIfAbsent(arena.name(), k -> ConcurrentHashMap.newKeySet());
-            if (blocks.size() < threshold(arena)) blocks.add(pack(x, y, z));
+            dirty.computeIfAbsent(arena.name(), k -> new Changes()).mark(pack(x, y, z), threshold(arena));
         }
     }
 
@@ -69,20 +87,13 @@ public final class ChangeTracker {
      */
     public @Nullable List<Long> snapshotForRestore(@NotNull final Arena arena) {
         if (!enabled) return null;
-        final Set<Long> set = dirty.get(arena.name());
-        if (set == null || set.isEmpty()) {
-            return null;
-        }
-        final int n = set.size();
-        if (n >= threshold(arena)) {
-            return null;
-        }
-        return new ArrayList<>(set);
+        final Changes changes = dirty.get(arena.name());
+        return changes == null ? null : changes.snapshot(threshold(arena));
     }
 
     public int dirtyCount(@NotNull final String arenaName) {
-        final Set<Long> set = dirty.get(arenaName);
-        return set == null ? 0 : set.size();
+        final Changes changes = dirty.get(arenaName);
+        return changes == null ? 0 : changes.count();
     }
 
     public static long pack(final int x, final int y, final int z) {

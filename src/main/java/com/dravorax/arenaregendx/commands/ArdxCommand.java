@@ -757,7 +757,7 @@ public final class ArdxCommand implements TabExecutor {
 
     private void sendHelp(@NotNull final CommandSender sender, @NotNull final String label) {
         msg(sender, "");
-        msg(sender, "<gold>ArenaRegenDX <gray>v2.1.0  <dark_gray>by <yellow>DravoraX");
+        msg(sender, "<gold>ArenaRegenDX <gray>v" + plugin.getPluginMeta().getVersion() + "  <dark_gray>by <yellow>DravoraX");
         msg(sender, "<dark_gray>────────────────────────────────────");
         msg(sender, "<gold>/" + label + " wand <gray>selection wand (dust outline)");
         msg(sender, "<gold>/" + label + " create <name> <gray>arena from selection + snapshot");

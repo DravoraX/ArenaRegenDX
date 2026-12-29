@@ -1,15 +1,15 @@
 # ArenaRegenDX — Performance
-# Defaults are tuned so a healthy 20 TPS Paper box never feels the restore.
+# Work yields on either the block limit or the adaptive time target.
 
 # Max block positions examined per batch at full TPS. The block loop also yields
 # when its time budget is spent.
-max-block-budget: 20000
+max-block-budget: 65536
 
 # Time budget for a block batch in milliseconds. Individual world operations,
 # tile writes and entity work may take longer.
 max-tick-millis: 6.0
 
-# Global restore speed multiplier (percent).
+# Global block budget multiplier (percent). Values above 100 keep the time cap.
 # 40 = slow, 100 = normal, 200 = fast, 350 = max.
 # Per-arena overrides live in arenas.yml as regen-speed-percent (-1 = inherit).
 regen-speed-percent: 100
@@ -46,7 +46,7 @@ tps-full: 19.5
 tps-throttle: 18.0
 tps-crawl: 14.0
 
-# Chunks scanned per tick during snapshot capture.
+# Maximum concurrent chunk scans per capture (1-32). Tall scans resume on later ticks.
 chunk-batch-size: 8
 
 queue-worker-threads: 2

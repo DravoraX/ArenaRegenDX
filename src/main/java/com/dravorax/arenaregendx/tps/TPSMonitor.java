@@ -180,7 +180,7 @@ public final class TPSMonitor {
      * @return blocks-per-tick budget, always ≥ 100.
      */
     public int adaptiveBlockBudget() {
-        final double tps = currentTPS();
+        final double tps = Math.min(currentTPS(), derivedTPS());
         final int max = maxBudget;
         if (tps >= tpsFull) {
             return max;
@@ -204,7 +204,7 @@ public final class TPSMonitor {
      * inside the restorer.
      */
     public long adaptiveNanosBudget() {
-        final double tps = currentTPS();
+        final double tps = Math.min(currentTPS(), derivedTPS());
         final long max = maxTickNanos;
         if (tps >= tpsFull) {
             return max;
@@ -214,7 +214,7 @@ public final class TPSMonitor {
         }
         if (tps >= tpsThrottle) {
             final double ratio = (tps - tpsThrottle) / (tpsFull - tpsThrottle);
-            return Math.max(750_000L, (long) (max * (0.5 + 0.5 * ratio)));
+            return Math.max(400_000L, (long) (max * (0.5 + 0.5 * ratio)));
         }
         final double ratio = (tps - tpsCrawl) / (tpsThrottle - tpsCrawl);
         return Math.max(400_000L, (long) (max * (0.15 + 0.35 * ratio)));

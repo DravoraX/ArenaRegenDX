@@ -29,6 +29,17 @@ public final class ChunkSections {
         }
     }
 
+    /** Native block states are canonical. Only reuse a palette ID on an identity match. */
+    public @Nullable Object stateAt(final int x, final int y, final int z) {
+        final Object section = at(y);
+        if (section == null) return null;
+        try {
+            return (Object) ACCESS.state.invokeExact(section, x & 15, y & 15, z & 15);
+        } catch (final Throwable unavailable) {
+            return null;
+        }
+    }
+
     public boolean allMatch(final int y, final @Nullable Object expected, final boolean air) {
         final Object section = at(y);
         if (section == null || expected == null) return false;

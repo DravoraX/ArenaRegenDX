@@ -47,10 +47,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * </ul>
  *
  * <h2>Caching</h2>
- * Loaded snapshots are cached in a {@link ConcurrentHashMap} keyed by
- * {@code arenaName:snapshotId}. The cache is unbounded by default (snapshots are
- * immutable and arenas are bounded by {@code max-snapshots-per-arena}); on
- * shutdown the cache is cleared to free memory.</p>
+ * Access-ordered cache with byte and entry limits. Concurrent loads of a
+ * snapshot share the same read until completion or invalidation.
  *
  * @author DravoraX
  * @since 1.0.0
@@ -79,10 +77,10 @@ public final class SnapshotManager {
     private final Map<String, AtomicLong> idCounters = new ConcurrentHashMap<>();
 
     /** In-memory cache of loaded snapshots. */
-    private final Map<String, Snapshot> cache = new LinkedHashMap<>(16, 0.75f, true);
-    /** Prevents a read started under an old arena name from populating the cache after a rename or delete. */
-    private final Map<String, Long> cacheGenerations = new java.util.HashMap<>();
-    private static final long MAX_CACHED_BYTES = 128L * 1024 * 1024;
+    private record Cached(Snapshot snapshot, long bytes) {}
+    private final Map<String, Cached> cache = new LinkedHashMap<>(16, 0.75f, true);
+    private final Map<String, CompletableFuture<Snapshot>> reads = new java.util.HashMap<>();
+    private static final long MAX_CACHED_BYTES = Math.min(128L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 8);
     private static final long MAX_FILE_BYTES = 512L * 1024 * 1024;
     private long cachedBytes;
 
@@ -133,7 +131,7 @@ public final class SnapshotManager {
             return CompletableFuture.failedFuture(new IllegalStateException("Two snapshots are already being captured"));
         }
         try {
-            return capture(arenaName, world, min, max).whenComplete((snapshot, error) -> captures.release());
+            return capture(arenaName, world, min, max).whenComplete((snapshot, error) -> captures.release()).copy();
         } catch (final RuntimeException error) {
             captures.release();
             return CompletableFuture.failedFuture(error);
@@ -177,7 +175,7 @@ public final class SnapshotManager {
                             file.length(), encoded.compression() != SnapshotSerializer.COMPRESSION_NONE
                     );
                     // Cache the snapshot so an immediate regen doesn't re-read from disk.
-                    cacheSnapshot(cacheKey(arenaName, snapshotId), snapshot);
+                    cacheSnapshot(cacheKey(arenaName, snapshotId), snapshot, estimateBytes(snapshot));
                     return meta;
                 }, diskWriter);
             });
@@ -194,38 +192,41 @@ public final class SnapshotManager {
     public @NotNull CompletableFuture<Snapshot> loadSnapshot(@NotNull final String arenaName,
                                                              final long snapshotId) {
         final String key = cacheKey(arenaName, snapshotId);
-        final Snapshot cached;
-        final long generation;
         synchronized (cache) {
-            cached = cache.get(key);
-            generation = cacheGenerations.getOrDefault(arenaName, 0L);
-        }
-        if (cached != null) {
-            return CompletableFuture.completedFuture(cached);
-        }
-        return CompletableFuture.supplyAsync(() -> {
-            final File file = snapshotFile(arenaName, snapshotId);
-            if (!file.exists()) {
-                throw new RuntimeException("Snapshot not found: " + file);
-            }
+            final Cached cached = cache.get(key);
+            if (cached != null) return CompletableFuture.completedFuture(cached.snapshot());
+            final var pending = reads.get(key);
+            if (pending != null) return pending.copy();
+            final var read = new CompletableFuture<Snapshot>();
+            reads.put(key, read);
             try {
-                if (Files.size(file.toPath()) > maxFileBytes()) {
-                    throw new IOException("Snapshot exceeds the file size limit");
-                }
-                final byte[] bytes = Files.readAllBytes(file.toPath());
-                final Snapshot snapshot = SnapshotSerializer.deserialize(bytes);
-                snapshot.resolvePalette();
-                synchronized (cache) {
-                    if (generation != cacheGenerations.getOrDefault(arenaName, 0L)) {
-                        throw new IOException("Arena changed while loading its snapshot");
+                diskWriter.execute(() -> {
+                    try {
+                        final File file = snapshotFile(arenaName, snapshotId);
+                        if (Files.size(file.toPath()) > maxFileBytes()) {
+                            throw new IOException("Snapshot exceeds the file size limit");
+                        }
+                        final Snapshot snapshot = SnapshotSerializer.deserialize(Files.readAllBytes(file.toPath()));
+                        snapshot.resolvePalette();
+                        final long bytes = estimateBytes(snapshot);
+                        synchronized (cache) {
+                            if (!reads.remove(key, read)) throw new IOException("Snapshot changed during load");
+                            cacheSnapshot(key, snapshot, bytes);
+                        }
+                        read.complete(snapshot);
+                    } catch (final Throwable error) {
+                        synchronized (cache) {
+                            reads.remove(key, read);
+                        }
+                        read.completeExceptionally(error);
                     }
-                    cacheSnapshot(key, snapshot);
-                }
-                return snapshot;
-            } catch (final IOException e) {
-                throw new RuntimeException("Snapshot read failed: " + file, e);
+                });
+            } catch (final RuntimeException error) {
+                reads.remove(key, read);
+                read.completeExceptionally(error);
             }
-        }, diskWriter);
+            return read.copy();
+        }
     }
 
     private record Encoded(byte[] bytes, int compression) {}
@@ -242,16 +243,15 @@ public final class SnapshotManager {
         return bytes;
     }
 
-    private void cacheSnapshot(final String key, final Snapshot snapshot) {
-        final long bytes = estimateBytes(snapshot);
+    private void cacheSnapshot(final String key, final Snapshot snapshot, final long bytes) {
         if (bytes > MAX_CACHED_BYTES) return;
         synchronized (cache) {
             evictSnapshot(key);
-            cache.put(key, snapshot);
+            cache.put(key, new Cached(snapshot, bytes));
             cachedBytes += bytes;
             final var entries = cache.values().iterator();
             while ((cachedBytes > MAX_CACHED_BYTES || cache.size() > 48) && entries.hasNext()) {
-                cachedBytes -= estimateBytes(entries.next());
+                cachedBytes -= entries.next().bytes();
                 entries.remove();
             }
         }
@@ -259,8 +259,9 @@ public final class SnapshotManager {
 
     private void evictSnapshot(final String key) {
         synchronized (cache) {
-            final Snapshot previous = cache.remove(key);
-            if (previous != null) cachedBytes -= estimateBytes(previous);
+            reads.remove(key);
+            final Cached previous = cache.remove(key);
+            if (previous != null) cachedBytes -= previous.bytes();
         }
     }
 
@@ -343,20 +344,28 @@ public final class SnapshotManager {
     public CompletableFuture<Void> deleteAllSnapshots(@NotNull final String arenaName) {
         // Evict cache entries.
         synchronized (cache) {
-            cacheGenerations.merge(arenaName, 1L, Long::sum);
+            reads.keySet().removeIf(key -> key.startsWith(arenaName + ":"));
             for (final String key : List.copyOf(cache.keySet())) {
                 if (key.startsWith(arenaName + ":")) evictSnapshot(key);
             }
         }
         return CompletableFuture.runAsync(() -> {
             final File dir = arenaDir(arenaName);
+            idCounters.remove(arenaName);
             if (!dir.exists()) return;
             final File[] files = dir.listFiles();
             try {
                 if (files == null) throw new IOException("Could not list " + dir);
-                for (final File f : files) Files.deleteIfExists(f.toPath());
-                Files.deleteIfExists(dir.toPath());
-                idCounters.remove(arenaName);
+                for (final File f : files) {
+                    if (f.getName().matches("[1-9][0-9]*[.](ardx|sarp)") && !f.isDirectory()) {
+                        Files.deleteIfExists(f.toPath());
+                    }
+                }
+                try {
+                    Files.deleteIfExists(dir.toPath());
+                } catch (final java.nio.file.DirectoryNotEmptyException kept) {
+                    plugin.getSLF4JLogger().warn("Preserved unrelated files in {}", dir);
+                }
             } catch (final IOException e) {
                 throw new java.io.UncheckedIOException("Could not delete arena snapshots", e);
             }
@@ -436,8 +445,7 @@ public final class SnapshotManager {
         }
         final String oldPrefix = oldName + ":";
         synchronized (cache) {
-            cacheGenerations.merge(oldName, 1L, Long::sum);
-            cacheGenerations.merge(newName, 1L, Long::sum);
+            reads.keySet().removeIf(key -> key.startsWith(oldPrefix) || key.startsWith(newName + ":"));
             for (final String key : List.copyOf(cache.keySet())) {
                 if (key.startsWith(oldPrefix)) {
                     cache.put(newName + key.substring(oldName.length()), cache.remove(key));

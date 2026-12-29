@@ -124,14 +124,14 @@ public final class Settings {
 
         public static @NotNull PerformanceSettings from(@NotNull final FileConfiguration c) {
             return new PerformanceSettings(
-                    c.getInt("max-block-budget", 20_000),
+                    Math.max(100, c.getInt("max-block-budget", 65_536)),
                     c.getDouble("tps-full", 19.5),
                     c.getDouble("tps-throttle", 18.0),
                     c.getDouble("tps-crawl", 14.0),
                     c.getInt("chunk-batch-size", 8),
                     c.getBoolean("async-snapshots", true),
                     c.getBoolean("async-compression", true),
-                    Math.max(1, c.getInt("queue-worker-threads", 2)),
+                    Math.clamp(c.getInt("queue-worker-threads", 2), 1, 16),
                     c.getBoolean("auto-match-regen", true),
                     Math.max(0, c.getInt("regen-countdown-seconds", 3)),
                     c.getDouble("max-tick-millis", 6.0),
@@ -139,7 +139,7 @@ public final class Settings {
                     c.getBoolean("skip-unchanged-tiles", false),
                     c.getBoolean("dirty-tracking", true),
                     c.getDouble("dirty-full-threshold", 0.35),
-                    Math.max(1, c.getInt("parallel-chunks", 4)),
+                    Math.clamp(c.getInt("parallel-chunks", 4), 1, 32),
                     c.getBoolean("nms-writes", true),
                     c.getBoolean("nbt-tiles", true),
                     c.isSet("action-bar-progress") ? c.getBoolean("action-bar-progress") : c.getBoolean("progress-bar", true),

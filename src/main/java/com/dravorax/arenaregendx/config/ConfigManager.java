@@ -15,7 +15,7 @@ import java.io.File;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Map;
 
 /**
@@ -49,15 +49,15 @@ public final class ConfigManager {
     };
 
     private final ArenaRegenDXPlugin plugin;
-    private final Map<String, FileConfiguration> configs = new HashMap<>();
+    private final Map<String, FileConfiguration> configs = new ConcurrentHashMap<>();
 
     // Typed settings holders (recomputed on reload).
-    private Settings.GeneralSettings general;
-    private Settings.PerformanceSettings performance;
-    private Settings.StorageSettings storage;
-    private Settings.ParticleSettings particles;
-    private Settings.SoundSettings sounds;
-    private Settings.GuiSettings gui;
+    private volatile Settings.GeneralSettings general;
+    private volatile Settings.PerformanceSettings performance;
+    private volatile Settings.StorageSettings storage;
+    private volatile Settings.ParticleSettings particles;
+    private volatile Settings.SoundSettings sounds;
+    private volatile Settings.GuiSettings gui;
 
     public ConfigManager(@NotNull final ArenaRegenDXPlugin plugin) {
         this.plugin = plugin;

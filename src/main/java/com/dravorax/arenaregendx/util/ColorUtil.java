@@ -156,7 +156,7 @@ public final class ColorUtil {
         if (raw == null) {
             return "unnamed";
         }
-        final String plain = plain(raw).trim().toLowerCase();
+        final String plain = plain(raw).trim().toLowerCase(java.util.Locale.ROOT);
         final StringBuilder sb = new StringBuilder(plain.length());
         for (int i = 0; i < plain.length(); i++) {
             final char c = plain.charAt(i);

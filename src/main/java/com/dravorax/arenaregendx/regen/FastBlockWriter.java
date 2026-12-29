@@ -12,17 +12,14 @@ import org.bukkit.block.Block;
 import org.bukkit.block.data.BlockData;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.concurrent.ConcurrentHashMap;
-
 /**
  * Places blocks with physics off. Prefers NMS {@code Level.setBlock} (no neighbour
- * updates, no drops) and caches the NMS BlockState per Bukkit palette entry.
+ * updates, no drops).
  *
  * @author DravoraX
  */
 public final class FastBlockWriter {
 
-    private static final ConcurrentHashMap<BlockData, Object> NMS_CACHE = new ConcurrentHashMap<>(256);
     private static volatile boolean nmsAllowed = true;
 
     private FastBlockWriter() {
@@ -43,14 +40,13 @@ public final class FastBlockWriter {
     public static boolean set(@NotNull final World world, final int x, final int y, final int z,
                               @NotNull final Block block, @NotNull final BlockData data) {
         if (nmsEnabled()) {
-            final Object nms = NMS_CACHE.computeIfAbsent(data, d -> {
-                final Object s = NmsAccess.nmsState(d);
-                return s == null ? Boolean.FALSE : s;
-            });
-            if (nms != Boolean.FALSE && NmsAccess.setBlock(world, x, y, z, nms)) {
-                return true;
-            }
+            final Object state = NmsAccess.nmsState(data);
+            if (state != null && NmsAccess.setBlock(world, x, y, z, state)) return true;
         }
+        return setBukkit(block, data);
+    }
+
+    static boolean setBukkit(final Block block, final BlockData data) {
         try {
             block.setBlockData(data, false);
             return true;

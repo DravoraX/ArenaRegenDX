@@ -16,6 +16,14 @@ public final class SnapshotCodecTest {
             verifyRoundTrip(compression, origin);
         }
         verifySectionBoundaries();
+        final int[] ids = new int[1_048_576];
+        for (int i = 0; i < ids.length; i++) ids[i] = i % 2;
+        for (int codec = 0; codec <= 2; codec++) {
+            final var large = new Snapshot(128, 64, 128, 0L, new String[]{"minecraft:air", "minecraft:stone"},
+                    ids, Map.of(), new Snapshot.EntityPayload[0], origin);
+            final byte[] encoded = SnapshotSerializer.serialize(large, codec, 1);
+            require(Arrays.equals(ids, SnapshotSerializer.deserialize(encoded).blockDataIds()), "Dense runs corrupted");
+        }
         System.out.println("Snapshot codec checks passed for all storage modes and both snapshot versions.");
     }
 
@@ -44,6 +52,12 @@ public final class SnapshotCodecTest {
         require(Arrays.equals(fixture.tileEntities().get(1), actual.tileEntities().get(1)), "Tile payload did not round-trip");
         require(java.util.Objects.equals(origin, actual.origin()), "Snapshot origin did not round-trip");
         expectRejected(Arrays.copyOf(stored, stored.length - 2));
+        final byte[] flags = stored.clone();
+        flags[5] ^= 1;
+        expectRejected(flags);
+        final byte[] invalidSize = stored.clone();
+        ByteBuffer.wrap(invalidSize).putInt(16, Integer.MAX_VALUE);
+        expectRejected(invalidSize);
         if (origin == null) {
             final byte[] legacy = stored.clone();
             ByteBuffer.wrap(legacy).putInt(SnapshotSerializer.LEGACY_MAGIC);
@@ -57,7 +71,7 @@ public final class SnapshotCodecTest {
         } catch (final IOException expected) {
             return;
         }
-        throw new AssertionError("Snapshot with a truncated body or trailer was accepted");
+        throw new AssertionError("Invalid snapshot was accepted");
     }
 
     private static void require(final boolean condition, final String message) {

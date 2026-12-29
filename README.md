@@ -3,14 +3,15 @@
 High-performance arena snapshot and restore for **Paper 1.21.8+** and **Folia 1.21.8+**.
 
 **Author:** DravoraX  
-**Version:** 2.1.0  
+**Version:** 2.2.0
+
 **License:** Licensed exclusively to DravoraX. All rights reserved.
 
 ---
 
 ## What it does
 
-Capture a cuboid (a duel pit, a whole warzone, a practice map), then restore it after a match without tanking TPS.
+Capture a cuboid (a duel pit, a whole warzone, a practice map), then restore it after a match with a configurable time budget.
 
 Exclusion zones preserve areas such as a spawn island. Select and create the arena, then select the spawn and run `/ardx exclude add warzone spawn`. A solid gold outline marks the arena. Dashed coral outlines mark protected areas.
 
@@ -37,7 +38,9 @@ Vertical column: `/ardx exclude cylinder warzone spawn 12`
 - NMS `Level.setBlock` when Paper CraftBukkit is present (Bukkit fallback otherwise)
 - Dirty-voxel tracking for diagnostics. Built-in restores check the full arena and skip unchanged block data.
 - Resumable block and time budgets for chunk, layer and animated restores
-- Folia: multiple chunks per tick, each on its region thread
+- Folia runs chunk work on the owning region and follows moving players through their entity schedulers
+- A FIFO queue stages one snapshot ahead of the running restore. Queued requests reserve their arena without loading every snapshot
+- A spatial index narrows damage and tracking events to nearby arenas in the same world
 - Tile entities use snapshot NBT by default, with a Bukkit fallback for supported tile types
 - Display entities (item / block / text) plus armor stands, frames, paintings
 - Physics off
@@ -45,6 +48,14 @@ Vertical column: `/ardx exclude cylinder warzone spawn 12`
 - Exact chunk-section skips when a uniform snapshot section still matches the live world
 
 Reset countdowns and progress appear above the hotbar. Players in the arena and the operator who requested a successful restore receive one readiness message. Set `action-bar-progress: false` in `performance.yml` to hide progress.
+
+## Performance settings
+
+New installations use a limit of 65,536 checks per batch and a 6 ms time target in `performance.yml`. Existing files keep their configured limits. To try the higher throughput setting on an older installation, change `max-block-budget` and run `/ardx reload`. A matching uniform section takes one check. The speed multiplier raises the check limit, while the time target stays capped. Both limits shrink when recent ticks slow down.
+
+Start with `INSTANT` for throughput. It still yields between batches. Choose `LAYER_BY_LAYER` or `ANIMATED` when visual order matters. Capture also yields during tall chunks. On a busy server, lower `max-tick-millis` and measure again with representative players and damage. The time target applies to batches, not the entire server tick. Individual world operations, chunk loading, entity work and garbage collection can take longer. Keep an arena out of play until completion. Cancellation stops further batches and does not roll back completed writes.
+
+The snapshot cache uses an estimated byte limit of 128 MiB or one eighth of the JVM heap, whichever is smaller, and keeps at most 48 entries. Active captures, restores and compression buffers use additional memory.
 
 ## Commands
 
@@ -85,10 +96,12 @@ New captures record the world UUID and arena origin. Existing version 1 snapshot
 gradlew.bat jar
 ```
 
-Output: `build/libs/ArenaRegenDX-2.1.0.jar`
+Output: `build/libs/ArenaRegenDX-2.2.0.jar`
 
-Requires JDK 21. Run `gradlew.bat check` to verify both snapshot format versions and the three storage compression modes.
+Requires JDK 21. Run `gradlew.bat check` to verify snapshot versions, compression modes, malformed data handling, section boundaries, arena lookups and dirty tracking.
 
 ### Measuring restores
 
-Run `gradlew.bat benchmarkJar` to build the optional benchmark fixture. Install it beside the main plugin on a disposable Paper or Folia server with a flat world. The fixture creates three generated arenas, runs warm and cold chunk trials, and checks blocks, a chest, a decoration and an exclusion after every restore. Use the `BENCH_RESULT` lines for elapsed times and region tick gaps. Stop the server when the fixture reports completion.
+Run `gradlew.bat benchmarkJar` to build the optional benchmark fixture. Install it beside the main plugin **only on a disposable server with a fresh flat world**. It changes blocks, creates arenas and runs automatically. Stop the server after `AUDIT_FIXTURE_DONE`. Verify that the log contains 27 `BENCH_RESULT` lines and `QUEUE_CHECKS_PASSED`, with no `BENCH_FAILED`.
+
+The fixture checks every block in four generated arenas, including a 1,048,576-block arena, plus chest contents, a display and an exclusion. It also exercises all four restore modes and queues three rounds of 12 more arenas. See [test results and limitations](BENCHMARKS.md) for the test setup and log fields.

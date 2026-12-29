@@ -24,7 +24,7 @@ import java.util.List;
  */
 public final class ArenaEditMenu {
 
-    private static final java.util.concurrent.ConcurrentHashMap<java.util.UUID, String> pendingDelete =
+    private static final java.util.concurrent.ConcurrentHashMap<java.util.UUID, Arena> pendingDelete =
             new java.util.concurrent.ConcurrentHashMap<>();
 
     public static void clearPending(@NotNull final java.util.UUID playerId) {
@@ -117,11 +117,7 @@ public final class ArenaEditMenu {
         inv.setItem(SLOT_PREVIEW, GuiItems.named("<aqua>", "preview dust", GuiHeads.PREVIEW,
                 "gold = walls that restore",
                 "red = exclusion volume"));
-        final boolean confirm = arena.name().equals(pendingDelete.get(player.getUniqueId()));
-        inv.setItem(SLOT_DELETE, GuiItems.named("<red>",
-                confirm ? "click again" : "delete arena",
-                GuiHeads.DELETE,
-                confirm ? "this cannot be undone" : "second click required"));
+        inv.setItem(SLOT_DELETE, GuiItems.named("<red>", "delete arena", GuiHeads.DELETE, "second click required"));
         inv.setItem(SLOT_BACK, GuiItems.named("<gray>", "back", GuiHeads.BACK, "return to arenas"));
         return inv;
     }
@@ -182,6 +178,8 @@ public final class ArenaEditMenu {
                 gm.arenaManager().saveArena(arena);
                 if (newTime == 0) {
                     gm.plugin().autoResetManager().stopCountdown(arena.name());
+                } else {
+                    gm.plugin().autoResetManager().startCountdown(arena);
                 }
                 player.sendMessage(ColorUtil.mini("<dark_gray>› <gold>"
                         + ColorUtil.smallCaps("auto-reset ")
@@ -228,9 +226,7 @@ public final class ArenaEditMenu {
                     player.sendMessage(ColorUtil.mini("<red>" + ColorUtil.smallCaps("missing permission")));
                     return;
                 }
-                final String waiting = pendingDelete.get(player.getUniqueId());
-                if (arena.name().equals(waiting)) {
-                    pendingDelete.remove(player.getUniqueId());
+                if (pendingDelete.remove(player.getUniqueId(), arena)) {
                     player.closeInventory();
                     gm.plugin().scheduler().runAsync(() -> {
                         try {
@@ -243,10 +239,12 @@ public final class ArenaEditMenu {
                         }
                     });
                 } else {
-                    pendingDelete.put(player.getUniqueId(), arena.name());
+                    pendingDelete.put(player.getUniqueId(), arena);
+                    // Reopening the menu would fire InventoryCloseEvent and clear confirmation.
+                    player.getOpenInventory().getTopInventory().setItem(SLOT_DELETE,
+                            GuiItems.named("<red>", "click again", GuiHeads.DELETE, "this cannot be undone"));
                     player.sendMessage(ColorUtil.mini("<dark_gray>› <red>"
                             + ColorUtil.smallCaps("click delete again to confirm")));
-                    gm.openArenaEdit(player, arenaName);
                 }
             }
             default -> { }

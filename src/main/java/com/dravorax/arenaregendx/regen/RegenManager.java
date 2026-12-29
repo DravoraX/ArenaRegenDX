@@ -10,7 +10,7 @@ import com.dravorax.arenaregendx.arena.Arena;
 import com.dravorax.arenaregendx.arena.ArenaManager;
 import com.dravorax.arenaregendx.arena.ExclusionIndex;
 import com.dravorax.arenaregendx.config.ConfigManager;
-import com.dravorax.arenaregendx.regen.RegenSpeed;
+import com.dravorax.arenaregendx.arena.ArenaStatus;
 import com.dravorax.arenaregendx.scheduler.SchedulerAdapter;
 import com.dravorax.arenaregendx.snapshot.Snapshot;
 import com.dravorax.arenaregendx.snapshot.SnapshotManager;
@@ -59,7 +59,11 @@ public final class RegenManager {
     private final ConfigManager configManager;
     private final SchedulerAdapter scheduler;
 
-    /** The queue of pending tasks (FIFO). */
+    // Only the running restore and one staged restore may pin decoded snapshots.
+    private record Request(Arena arena, RegenMode mode, boolean safe, boolean dirty, long snapshotId,
+                           @Nullable CommandSender requester, UUID token, CompletableFuture<RegenTask> future) {}
+    private final ConcurrentLinkedQueue<Request> waiting = new ConcurrentLinkedQueue<>();
+    private final java.util.concurrent.atomic.AtomicBoolean loading = new java.util.concurrent.atomic.AtomicBoolean();
     private final ConcurrentLinkedQueue<ActiveJob> queue = new ConcurrentLinkedQueue<>();
 
     /** Currently-executing job (null if idle). */
@@ -115,6 +119,8 @@ public final class RegenManager {
      * Per-tick driver: dispatch the next batch if idle.
      */
     private void tick() {
+        if (shuttingDown) return;
+        stageNext();
         final ActiveJob active = current;
         if (active != null && !active.task.isDone()) updateFeedback(active);
         if (batchInFlight) return;
@@ -135,10 +141,9 @@ public final class RegenManager {
         final int speedPercent = Math.max(10, Math.min(500, next.speedPercent));
         final double speedMul = speedPercent / 100.0;
         // Floor before multiply so slow presets actually reduce throughput.
-        final int budget = Math.max(1, (int) Math.round(
-                Math.max(1, tpsMonitor.adaptiveBlockBudget()) * speedMul));
+        final int budget = Math.clamp(Math.round(tpsMonitor.adaptiveBlockBudget() * speedMul), 1, Integer.MAX_VALUE);
         final long nanoBudget = Math.max(50_000L, (long) (
-                Math.max(50_000L, tpsMonitor.adaptiveNanosBudget()) * speedMul));
+                tpsMonitor.adaptiveNanosBudget() * Math.min(1.0, speedMul)));
         final ActiveJob job = next;
         if (!job.started) {
             job.started = true;
@@ -229,61 +234,82 @@ public final class RegenManager {
             if (snapshotId <= 0) {
                 return CompletableFuture.failedFuture(new IllegalStateException("Arena has no snapshot: " + arenaName));
             }
-            if (arena.status() == com.dravorax.arenaregendx.arena.ArenaStatus.SAVING) {
+            if (arena.status() == ArenaStatus.SAVING) {
                 return CompletableFuture.failedFuture(new IllegalStateException("Arena is currently saving: " + arenaName));
             }
+            final Request request = new Request(arena, mode, safeMode, allowDirty, snapshotId, requester, token, future);
             pendingFutures.put(token, future);
-            future.whenComplete((result, error) -> pendingFutures.remove(token, future));
             starting.put(key, token);
-        }
-        final org.bukkit.World world = org.bukkit.Bukkit.getWorld(arena.worldName());
-        if (world == null) {
-            starting.remove(key, token);
-            future.completeExceptionally(new IllegalStateException("World not loaded: " + arena.worldName()));
-            return future;
-        }
-        final ExclusionIndex exclusions = arena.exclusionIndex();
-        snapshotManager.loadForRestore(arena, world, snapshotId, exclusions).whenComplete((snapshot, err) -> {
-            if (!token.equals(starting.get(key))) {
-                if (!future.isDone()) {
-                    future.completeExceptionally(new RuntimeException("Regen cancelled"));
-                }
-                return;
-            }
-            if (err != null || snapshot == null) {
-                starting.remove(key, token);
-                future.completeExceptionally(err != null ? err : new IllegalStateException("Snapshot load returned null"));
-                return;
-            }
-            if (arenaManager.getArena(arena.name()) != arena) {
-                starting.remove(key, token);
-                future.completeExceptionally(new IllegalStateException("Arena deleted during snapshot load: " + arenaName));
-                return;
-            }
-            // Hop onto the arena's region before any Bukkit player/world API.
-            final org.bukkit.Location origin = new org.bukkit.Location(
-                    world, arena.originX(), arena.originY(), arena.originZ());
-            final Runnable scheduleFailed = () -> {
-                starting.remove(key, token);
-                future.completeExceptionally(new IllegalStateException("Could not schedule restore on arena region"));
-            };
-            try {
-                scheduler.runAtLocation(origin, () -> {
-                if (!token.equals(starting.get(key)) || arenaManager.getArena(arena.name()) != arena) {
-                    starting.remove(key, token);
-                    if (!future.isDone()) {
-                        future.completeExceptionally(new RuntimeException("Regen cancelled"));
+            waiting.add(request);
+            future.whenComplete((result, error) -> {
+                pendingFutures.remove(token, future);
+                if (future.isCancelled()) {
+                    waiting.remove(request);
+                    synchronized (arena) {
+                        if (token.equals(starting.get(key))) cancel(arena.name());
                     }
+                }
+            });
+            if (shuttingDown) cancel(arena.name());
+        }
+        stageNext();
+        return future;
+    }
+
+    private void stageNext() {
+        if (shuttingDown || waiting.isEmpty() || !loading.compareAndSet(false, true)) return;
+        final Request request = queue.isEmpty() ? waiting.poll() : null;
+        if (request == null) loading.set(false);
+        else prepare(request);
+    }
+
+    private void prepare(final Request request) {
+        final Arena arena = request.arena();
+        final String key = arena.name().toLowerCase(java.util.Locale.ROOT);
+        final UUID token = request.token();
+        if (!token.equals(starting.get(key))) {
+            loading.set(false);
+            return;
+        }
+        final CompletableFuture<Void> staged = new CompletableFuture<>();
+        staged.whenComplete((unused, error) -> {
+            if (error != null) {
+                starting.remove(key, token);
+                request.future().completeExceptionally(error);
+            }
+            loading.set(false);
+        });
+        try {
+            final var world = org.bukkit.Bukkit.getWorld(arena.worldName());
+            if (world == null) throw new IllegalStateException("World not loaded: " + arena.worldName());
+            final ExclusionIndex exclusions = arena.exclusionIndex();
+            snapshotManager.loadForRestore(arena, world, request.snapshotId(), exclusions).whenComplete((snapshot, error) -> {
+                if (error != null) {
+                    staged.completeExceptionally(error);
                     return;
                 }
-                enqueueLoaded(arena, world, snapshot, mode, safeMode, allowDirty, exclusions, key, token, future, requester);
-                }, scheduleFailed);
-            } catch (final RuntimeException error) {
-                starting.remove(key, token);
-                future.completeExceptionally(error);
-            }
-        });
-        return future;
+                try {
+                    if (!token.equals(starting.get(key))) {
+                        staged.complete(null);
+                        return;
+                    }
+                    final var origin = new org.bukkit.Location(world, arena.originX(), arena.originY(), arena.originZ());
+                    scheduler.runAtLocation(origin, () -> {
+                        try {
+                            enqueueLoaded(arena, world, snapshot, request.mode(), request.safe(), request.dirty(),
+                                    exclusions, key, token, request.future(), request.requester());
+                            staged.complete(null);
+                        } catch (final Throwable failure) {
+                            staged.completeExceptionally(failure);
+                        }
+                    }, () -> staged.completeExceptionally(new IllegalStateException("Could not schedule restore")));
+                } catch (final Throwable failure) {
+                    staged.completeExceptionally(failure);
+                }
+            });
+        } catch (final Throwable failure) {
+            staged.completeExceptionally(failure);
+        }
     }
 
     private void enqueueLoaded(@NotNull final Arena arena,
@@ -298,7 +324,8 @@ public final class RegenManager {
                                @NotNull final CompletableFuture<RegenTask> future,
                                @Nullable final CommandSender requester) {
         synchronized (arena) {
-            if (!token.equals(starting.get(key)) || arenaManager.getArena(arena.name()) != arena) {
+            if (shuttingDown || !token.equals(starting.get(key)) || arenaManager.getArena(arena.name()) != arena) {
+                starting.remove(key, token);
                 future.completeExceptionally(new java.util.concurrent.CancellationException("Regen cancelled"));
                 return;
             }
@@ -313,7 +340,7 @@ public final class RegenManager {
                 final int parallel = com.dravorax.arenaregendx.scheduler.SchedulerProvider.isFolia()
                         ? perf.parallelChunks : 1;
                 final RegenFeedback feedback = new RegenFeedback(plugin, arena, perf.actionBarProgress, requester);
-                arena.setStatus(com.dravorax.arenaregendx.arena.ArenaStatus.REGENERATING);
+                arena.setStatus(ArenaStatus.REGENERATING);
                 playArenaSound(arena, configManager.sounds().regenStart);
                 final int speedPercent = RegenSpeed.resolve(
                         arena.regenSpeedPercent(), perf.regenSpeedPercent);
@@ -334,7 +361,7 @@ public final class RegenManager {
                 plugin.getSLF4JLogger().info("Queued regen '{}' mode={} speed={}%", arena.name(), mode, speedPercent);
             } catch (final Throwable t) {
                 starting.remove(key, token);
-                arena.setStatus(com.dravorax.arenaregendx.arena.ArenaStatus.ERROR);
+                arena.setStatus(ArenaStatus.ERROR);
                 future.completeExceptionally(t);
             }
         }
@@ -353,9 +380,15 @@ public final class RegenManager {
             success = ownsArena && !t.isCancelled() && !t.isFailed();
             if (ownsArena) {
                 if (success) arena.markRegenerated();
-                else arena.setStatus(t.isCancelled() ? com.dravorax.arenaregendx.arena.ArenaStatus.READY
-                        : com.dravorax.arenaregendx.arena.ArenaStatus.ERROR);
-                if (plugin.isEnabled()) arenaManager.saveArena(arena);
+                else arena.setStatus(t.isCancelled() ? ArenaStatus.READY
+                        : ArenaStatus.ERROR);
+                if (plugin.isEnabled()) {
+                    try {
+                        arenaManager.saveArena(arena);
+                    } catch (final RuntimeException error) {
+                        plugin.getSLF4JLogger().warn("Could not schedule arena metadata save", error);
+                    }
+                }
             }
             if (job != null) allJobs.remove(job.id);
         }
@@ -364,8 +397,9 @@ public final class RegenManager {
             if (success && plugin.isEnabled()) {
                 playArenaSound(arena, configManager.sounds().regenComplete);
                 final long duration = System.currentTimeMillis() - regenStart;
+                final int applied = t.blocksApplied();
                 scheduler.runGlobal(() -> org.bukkit.Bukkit.getPluginManager().callEvent(
-                        new com.dravorax.arenaregendx.api.events.ArenaRegenCompleteEvent(arena, t.blocksApplied(), duration)));
+                        new com.dravorax.arenaregendx.api.events.ArenaRegenCompleteEvent(arena, applied, duration)));
             }
         } catch (final RuntimeException error) {
             plugin.getSLF4JLogger().warn("Could not publish regeneration status for {}", arena.name(), error);
@@ -408,14 +442,14 @@ public final class RegenManager {
      * @return the number of jobs waiting in the queue (excluding the running one).
      */
     public int queueSize() {
-        return queue.size();
+        return Math.max(0, activeCount() - (isRegenerating() ? 1 : 0));
     }
 
     /**
      * @return the number of active jobs (queue + running).
      */
     public int activeCount() {
-        return allJobs.size();
+        return starting.size();
     }
 
     /**
@@ -425,15 +459,16 @@ public final class RegenManager {
         final Arena arena = arenaManager.getArena(arenaName);
         if (arena == null) return false;
         synchronized (arena) {
-            final String key = arena.name();
+            final String key = arena.name().toLowerCase(java.util.Locale.ROOT);
             boolean found = false;
             for (final ActiveJob job : List.copyOf(allJobs.values())) {
-                if (!job.arenaName.equals(key)) continue;
+                if (!job.arenaName.equalsIgnoreCase(key)) continue;
                 if (job.task.isDone()) return found;
                 queue.remove(job);
                 job.task.cancel();
                 found = true;
             }
+            if (found) return true;
             final UUID pending = starting.remove(key);
             if (pending != null) {
                 final CompletableFuture<RegenTask> future = pendingFutures.get(pending);
@@ -453,17 +488,8 @@ public final class RegenManager {
     }
 
     public boolean isRegenerating(@NotNull final String arenaName) {
-        if (starting.containsKey(arenaName.toLowerCase(java.util.Locale.ROOT))) {
-            return true;
-        }
-        for (final ActiveJob job : allJobs.values()) {
-            if (job.arenaName.equalsIgnoreCase(arenaName) && !job.task.isDone()) {
-                return true;
-            }
-        }
-        final ActiveJob active = current;
-        return active != null && active.arenaName.equalsIgnoreCase(arenaName)
-                && (batchInFlight || !active.task.isDone());
+        // A cancellation keeps its reservation until the in-flight region work settles.
+        return starting.containsKey(arenaName.toLowerCase(java.util.Locale.ROOT));
     }
 
     /**
@@ -485,6 +511,15 @@ public final class RegenManager {
             driver = null;
         }
         cancelAll();
+        for (final ActiveJob job : allJobs.values()) {
+            job.future.completeExceptionally(new java.util.concurrent.CancellationException("Plugin disabled"));
+        }
+        allJobs.clear();
+        starting.clear();
+        pendingFutures.clear();
+        waiting.clear();
+        queue.clear();
+        current = null;
         plugin.getSLF4JLogger().info("Regeneration queue shut down.");
     }
 

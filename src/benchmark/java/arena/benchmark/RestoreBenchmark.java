@@ -27,7 +27,8 @@ public final class RestoreBenchmark extends JavaPlugin {
     private static final int COLD_RUNS = 2;
     private static final String DISPLAY_TEXT = "Arena benchmark";
     private final List<Scenario> scenarios = List.of(new Scenario("duel", 1024, 32, 8, 29),
-            new Scenario("match", 1408, 64, 20, 127), new Scenario("warzone", 1792, 96, 24, 3));
+            new Scenario("match", 1408, 64, 20, 127), new Scenario("warzone", 1792, 96, 24, 3),
+            new Scenario("million", 2176, 128, 64, 4093));
     private World world;
     private ArenaRegenAPI api;
     private ArenaRegenDXPlugin target;
@@ -44,7 +45,7 @@ public final class RestoreBenchmark extends JavaPlugin {
 
     private void scenario(int index) {
         if (index >= scenarios.size()) {
-            getLogger().info("AUDIT_FIXTURE_DONE");
+            queueChecks();
             return;
         }
         Scenario s = scenarios.get(index);
@@ -68,7 +69,7 @@ public final class RestoreBenchmark extends JavaPlugin {
     }
 
     private void run(Scenario s, String arena, int attempt, Runnable next) {
-        boolean cold = attempt > WARM_RUNS;
+        boolean cold = attempt > WARM_RUNS && attempt <= WARM_RUNS + COLD_RUNS;
         withChunks(s, chunk -> {
             chunk.addPluginChunkTicket(this);
             forBlocks(s, chunk, (x, y, z, material) -> {
@@ -101,7 +102,7 @@ public final class RestoreBenchmark extends JavaPlugin {
 
     private void measure(Scenario s, String arena, int attempt, Runnable next) {
         int loaded = countLoaded(s);
-        boolean cold = attempt > WARM_RUNS;
+        boolean cold = attempt > WARM_RUNS && attempt <= WARM_RUNS + COLD_RUNS;
         List<Double> gaps = new ArrayList<>();
         long[] previous = {0};
         var timer = Bukkit.getRegionScheduler().runAtFixedRate(this, at(s.x, Y, Z), task -> {
@@ -112,11 +113,19 @@ public final class RestoreBenchmark extends JavaPlugin {
             }
         }, 1, 1);
         long start = System.nanoTime();
-        api.regen(arena, RegenMode.INSTANT, false).whenComplete((result, error) -> {
+        final int extra = attempt - WARM_RUNS - COLD_RUNS;
+        final RegenMode mode = extra > 0 ? RegenMode.values()[extra] : RegenMode.INSTANT;
+        if (cold || extra > 0) target.snapshotManager().clearCache();
+        api.regen(arena, mode, extra > 0).whenComplete((result, error) -> {
             double millis = (System.nanoTime() - start) / 1_000_000.0;
             timer.cancel();
             if (error != null) {
                 failed(error);
+                return;
+            }
+            if (result.blocksApplied() + result.blocksSkipped() + result.blocksExcluded() != result.totalBlocks()
+                    || result.blocksExcluded() != 1 || !result.isDone()) {
+                failed(new AssertionError("Incorrect restore coverage for " + mode));
                 return;
             }
             double[] values;
@@ -139,14 +148,80 @@ public final class RestoreBenchmark extends JavaPlugin {
             }).thenRun(() -> {
                 getLogger().info(String.format(Locale.ROOT,
                         "BENCH_RESULT %s %s %d %.3f %.3f %.3f %d %d %d %d %d %d",
-                        s.name, attempt == 0 ? "warmup" : cold ? "cold" : "warm", attempt, millis,
+                        s.name, extra > 0 ? mode.name() : attempt == 0 ? "warmup" : cold ? "cold" : "warm", attempt, millis,
                         percentile(values, 0.95), percentile(values, 1), values.length, loaded,
                         (s.width / 16) * (s.width / 16), result.blocksApplied(), result.blocksSkipped(), sectionSkips(result)));
                 Bukkit.getGlobalRegionScheduler().runDelayed(this, task -> {
-                    if (attempt < WARM_RUNS + COLD_RUNS) run(s, arena, attempt + 1, next);
+                    if (attempt < WARM_RUNS + COLD_RUNS + (s.name.equals("duel") ? RegenMode.values().length - 1 : 0)) run(s, arena, attempt + 1, next);
                     else next.run();
                 }, 12);
             }).exceptionally(this::failed);
+        });
+    }
+
+    private void queueChecks() {
+        final List<String> names = new ArrayList<>();
+        CompletableFuture<Void> chain = CompletableFuture.completedFuture(null);
+        // Offset, non-square, tall selections exercise partial rows, negative coordinates and section boundaries.
+        for (int i = 0; i < 12; i++) {
+            final String name = "queue_" + i + "_" + suffix;
+            final int x = -513 + 32 * i;
+            names.add(name);
+            chain = chain.thenCompose(ignored -> api.createArena(name, world, at(x, -20, Z - 3), at(x + 17, 217, Z + 13)))
+                    .thenCompose(arena -> api.saveSnapshot(name)).thenAccept(metadata -> {});
+        }
+        chain.thenCompose(ignored -> {
+            target.snapshotManager().clearCache();
+            final var first = api.regen(names.getFirst(), RegenMode.INSTANT, false);
+            final var duplicate = api.regen(names.getFirst(), RegenMode.INSTANT, false);
+            if (!duplicate.isCompletedExceptionally()) throw new AssertionError("Duplicate was accepted");
+            final var cancelled = api.regen(names.getLast(), RegenMode.INSTANT, false);
+            if (!target.regenManager().cancel(names.getLast()) || !cancelled.isCancelled()) {
+                throw new AssertionError("Queued cancellation failed");
+            }
+            return first;
+        }).thenCompose(ignored -> cancelActive(names.getFirst()))
+          .thenCompose(ignored -> queueRound(names, 0)).thenRun(() -> {
+            target.snapshotManager().clearCache();
+            getLogger().info("QUEUE_CHECKS_PASSED");
+            Bukkit.getGlobalRegionScheduler().runDelayed(this, task -> getLogger().info("AUDIT_FIXTURE_DONE"), 40);
+        }).exceptionally(this::failed);
+    }
+
+    private CompletableFuture<Void> cancelActive(final String name) {
+        final var done = new CompletableFuture<Void>();
+        final var running = api.regen(name, RegenMode.LAYER_BY_LAYER, false);
+        Bukkit.getGlobalRegionScheduler().runAtFixedRate(this, check -> {
+            if (!api.isRegenerating() && !running.isDone()) return;
+            check.cancel();
+            if (!target.regenManager().cancel(name)) {
+                done.completeExceptionally(new AssertionError("Active cancellation failed"));
+                return;
+            }
+            running.whenComplete((result, error) -> {
+                if (!running.isCancelled() || target.regenManager().isRegenerating(name)) {
+                    done.completeExceptionally(new AssertionError("Cancelled job retained reservation"));
+                } else {
+                    done.complete(null);
+                }
+            });
+        }, 2, 1);
+        return done;
+    }
+
+    private CompletableFuture<Void> queueRound(List<String> names, int round) {
+        if (round == 3) return CompletableFuture.completedFuture(null);
+        final List<CompletableFuture<Void>> results = new ArrayList<>();
+        for (final String name : names) {
+            results.add(api.regen(name, RegenMode.INSTANT, false).thenAccept(task -> {
+                if (task.blocksApplied() != 0 || task.blocksSkipped() != 18 * 238 * 17) {
+                    throw new AssertionError("Incorrect coverage in " + name);
+                }
+            }));
+        }
+        return CompletableFuture.allOf(results.toArray(CompletableFuture[]::new)).thenCompose(ignored -> {
+            if (target.regenManager().activeCount() != 0 || api.queueSize() != 0) throw new AssertionError("Queue did not drain");
+            return queueRound(names, round + 1);
         });
     }
 

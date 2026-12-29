@@ -44,40 +44,43 @@ import java.util.function.IntFunction;
 /** Applies a validated snapshot in resumable batches on the owning chunk regions. */
 public final class RegenTask {
 
-    private static final int LOCAL_CHUNKS_PER_BATCH = 8;
+    private static final int LOCAL_CHUNKS_PER_BATCH = 24;
 
     private enum Phase { EVACUATE, BLOCKS, ENTITIES }
 
     private final ArenaRegenDXPlugin plugin;
     private final SchedulerAdapter scheduler;
-    private final Snapshot snapshot;
+    // Completed tasks are returned by the public API. Detach bulk data before handing
+    // the result to callers that may keep their futures for statistics.
+    private Snapshot snapshot;
     private final World world;
     private final int originX, originY, originZ;
     private final RegenMode mode;
     private final boolean safeMode;
     private final ExclusionIndex exclusions;
     private final boolean deltaSkip;
-    private final long @Nullable [] dirty;
+    private long @Nullable [] dirty;
     private final int parallelism;
-    private final @Nullable Consumer<RegenTask> onComplete;
-    private final @Nullable Consumer<Float> onProgress;
+    private @Nullable Consumer<RegenTask> onComplete;
+    private @Nullable Consumer<Float> onProgress;
 
     private final int sizeX, sizeY, sizeZ;
     private final int minChunkX, minChunkZ, chunksX, totalChunks;
     private final int maxRadius;
-    private final int[] ids;
-    private final BlockData[] palette;
-    private final boolean[] airFlags;
-    private final Map<Integer, byte[]> tiles;
-    private final Map<Integer, List<Snapshot.EntityPayload>> entitiesByChunk = new HashMap<>();
+    private int[] ids;
+    private BlockData[] palette;
+    private boolean[] airFlags;
+    private Map<Integer, byte[]> tiles;
+    private boolean[] tilePalette;
+    private Map<Integer, List<Snapshot.EntityPayload>> entitiesByChunk = new HashMap<>();
     private final Map<Integer, CompletableFuture<Chunk>> lookahead = new HashMap<>();
-    private final @Nullable UniformSections uniformSections;
-    private final Object @Nullable [] nativePalette;
+    private @Nullable UniformSections uniformSections;
+    private Object @Nullable [] nativePalette;
     private final boolean singleThreaded;
 
     /** Offsets survive a change in the number of chunks scheduled in a batch. */
-    private final int[] chunkOffsets;
-    private final boolean[] cleanedChunks;
+    private int[] chunkOffsets;
+    private boolean[] cleanedChunks;
     private int chunkCursor;
     private int orderedOffset;
     private int layerY;
@@ -85,7 +88,6 @@ public final class RegenTask {
     private int dirtyCursor;
     private int phaseChunk;
 
-    private final AtomicBoolean completionFired = new AtomicBoolean();
     private final AtomicInteger visited = new AtomicInteger();
     private final AtomicInteger written = new AtomicInteger();
     private final AtomicInteger skipped = new AtomicInteger();
@@ -93,6 +95,8 @@ public final class RegenTask {
     private final AtomicInteger excluded = new AtomicInteger();
     private final AtomicReference<Throwable> failure = new AtomicReference<>();
     private final int totalBlocks;
+    private final int dirtySize;
+    private boolean applying;
     private volatile boolean done;
     private volatile boolean cancelled;
     private volatile Phase phase;
@@ -143,16 +147,19 @@ public final class RegenTask {
         this.palette = snapshot.palette();
         this.airFlags = snapshot.airFlags();
         this.tiles = snapshot.tileEntities();
+        this.tilePalette = new boolean[palette.length];
+        for (final int flat : tiles.keySet()) tilePalette[ids[flat]] = true;
         this.singleThreaded = !SchedulerProvider.isFolia();
-        if (deltaSkip && FastBlockWriter.nmsEnabled()) {
+        if (FastBlockWriter.nmsEnabled()) {
             this.nativePalette = new Object[palette.length];
             for (int i = 0; i < palette.length; i++) nativePalette[i] = NmsAccess.nmsState(palette[i]);
-            this.uniformSections = snapshot.uniformSections(originX, originY, originZ);
+            this.uniformSections = deltaSkip ? snapshot.uniformSections(originX, originY, originZ) : null;
         } else {
             this.nativePalette = null;
             this.uniformSections = null;
         }
         this.totalBlocks = snapshot.blockCount();
+        this.dirtySize = dirty == null ? 0 : dirty.length;
         this.minChunkX = originX >> 4;
         this.minChunkZ = originZ >> 4;
         this.chunksX = ((originX + sizeX - 1) >> 4) - minChunkX + 1;
@@ -197,7 +204,7 @@ public final class RegenTask {
     public boolean isFailed() { return failure.get() != null; }
     @Nullable Throwable failure() { return failure.get(); }
     public boolean isCancelled() { return cancelled; }
-    public boolean dirtyMode() { return dirty != null; }
+    public boolean dirtyMode() { return dirtySize > 0; }
     public @NotNull RegenMode mode() { return mode; }
     public int blocksApplied() { return written.get(); }
     public int blocksSkipped() { return skipped.get(); }
@@ -206,12 +213,17 @@ public final class RegenTask {
     public int totalBlocks() { return totalBlocks; }
 
     public float progress() {
-        final int total = dirty != null ? dirty.length : totalBlocks;
+        final int total = dirtyMode() ? dirtySize : totalBlocks;
         return done && !cancelled && !isFailed() ? 1f : Math.min(0.99f, visited.get() / (float) Math.max(1, total));
     }
 
     public void markFailed() {
-        markFailed(new IllegalStateException("Regeneration dispatch failed"));
+        synchronized (this) {
+            if (done) return;
+            failure.compareAndSet(null, new IllegalStateException("Regeneration dispatch failed"));
+            if (applying) return;
+        }
+        finish();
     }
 
     void markFailed(final Throwable error) {
@@ -220,18 +232,41 @@ public final class RegenTask {
     }
 
     public void cancel() {
-        if (done) return;
-        cancelled = true;
+        synchronized (this) {
+            if (done) return;
+            cancelled = true;
+            if (applying) return;
+        }
         finish();
     }
 
     private void finish() {
-        done = true;
-        if (!completionFired.compareAndSet(false, true)) return;
+        synchronized (this) {
+            if (done) return;
+            done = true;
+        }
+        lookahead.clear();
+        entitiesByChunk = Map.of();
+        snapshot = null;
+        ids = null;
+        palette = null;
+        nativePalette = null;
+        uniformSections = null;
+        airFlags = null;
+        tilePalette = null;
+        tiles = null;
+        chunkOffsets = null;
+        cleanedChunks = null;
+        dirty = null;
+        spawn = null;
+        playerEvacuated = null;
         reportProgress();
-        if (onComplete != null) {
+        onProgress = null;
+        final var callback = onComplete;
+        onComplete = null;
+        if (callback != null) {
             try {
-                onComplete.accept(this);
+                callback.accept(this);
             } catch (final Throwable error) {
                 plugin.getSLF4JLogger().error("Regen completion handler failed", error);
             }
@@ -250,9 +285,12 @@ public final class RegenTask {
 
     /** The driver dispatches another batch only after the current callback fires. */
     public void applyBatch(final int blockBudget, final long nanoBudget, @NotNull final Runnable onBatchDone) {
-        if (done) {
-            onBatchDone.run();
-            return;
+        synchronized (this) {
+            if (done || cancelled) {
+                onBatchDone.run();
+                return;
+            }
+            applying = true;
         }
         if (phase == Phase.EVACUATE && spawn != null && !spawnChecked) {
             runRegion(spawn, () -> {
@@ -269,16 +307,25 @@ public final class RegenTask {
                 applyDecorationsBatch(nanoBudget, onBatchDone);
                 return;
             }
+            if (canRunLocally(phaseChunk)) {
+                final long deadline = System.nanoTime() + nanoBudget;
+                final int limit = Math.min(totalChunks, phaseChunk + LOCAL_CHUNKS_PER_BATCH);
+                final List<CompletableFuture<Void>> moves = new ArrayList<>();
+                do {
+                    moves.add(evacuateChunk(phaseChunk++));
+                } while (phaseChunk < limit && !cancelled && System.nanoTime() < deadline && canRunLocally(phaseChunk));
+                CompletableFuture.allOf(moves.toArray(CompletableFuture[]::new)).whenComplete((ignored, error) -> {
+                    if (error != null) failure.compareAndSet(null, error);
+                    endEvacuationBatch(onBatchDone);
+                });
+                return;
+            }
             final int end = Math.min(totalChunks, phaseChunk + parallelism);
             final List<Integer> batch = new ArrayList<>(end - phaseChunk);
             for (int local = phaseChunk; local < end; local++) batch.add(local);
             dispatch(batch, this::evacuateChunk, () -> {
                 phaseChunk = end;
-                if (!cancelled && !isFailed() && end == totalChunks) {
-                    phase = Phase.BLOCKS;
-                    phaseChunk = 0;
-                }
-                completeBatch(onBatchDone);
+                endEvacuationBatch(onBatchDone);
             });
         } else if (dirty != null) {
             applyDirtyBatch(blockBudget, nanoBudget, onBatchDone);
@@ -287,6 +334,14 @@ public final class RegenTask {
         } else {
             applyChunkBatch(blockBudget, nanoBudget, onBatchDone);
         }
+    }
+
+    private void endEvacuationBatch(final Runnable onBatchDone) {
+        if (!cancelled && !isFailed() && phaseChunk == totalChunks) {
+            phase = Phase.BLOCKS;
+            phaseChunk = 0;
+        }
+        completeBatch(onBatchDone);
     }
 
     private void applyDecorationsBatch(final long nanoBudget, final Runnable onBatchDone) {
@@ -378,7 +433,7 @@ public final class RegenTask {
 
     private void beginDecorations(final long deadline) {
         phase = Phase.ENTITIES;
-        if (totalChunks > 4) return;
+        if (totalChunks > LOCAL_CHUNKS_PER_BATCH) return;
         // A small arena often fits in one region and still has time left in the final block batch.
         try {
             while (phaseChunk < totalChunks && !cancelled && !isFailed() && System.nanoTime() < deadline
@@ -398,7 +453,7 @@ public final class RegenTask {
     }
 
     private void prefetch(final int first) {
-        final int end = Math.min(totalChunks, first + Math.min(8, Math.max(4, parallelism * 2)));
+        final int end = Math.min(totalChunks, first + Math.min(16, Math.max(8, parallelism * 2)));
         lookahead.keySet().removeIf(local -> local < first || local >= end);
         for (int local = first; local < end; local++) {
             if (world.isChunkLoaded(chunkX(local), chunkZ(local))) continue;
@@ -417,21 +472,39 @@ public final class RegenTask {
         final int middleY = originY + sizeY / 2;
         final int lowY = wave ? Math.max(originY, middleY - waveRadius) : originY + layerY;
         final int highY = wave ? Math.min(originY + sizeY - 1, middleY + waveRadius) : lowY;
-        final int local = chunkCursor;
-        final Slice volume = slice(local, lowY, highY, wave);
-        dispatch(List.of(local), ignored -> {
-            orderedOffset = restoreSlice(local, volume, orderedOffset, blockBudget, System.nanoTime() + nanoBudget, wave).next;
-            return CompletableFuture.completedFuture(null);
-        }, () -> {
-            if (orderedOffset == volume.count()) {
+        // Only visit chunk columns intersecting this wave. Preserve the layer/radius
+        // barrier while filling the rest of a tick with adjacent owned chunks.
+        final int minX = wave ? Math.max(originX, originX + sizeX / 2 - waveRadius) : originX;
+        final int maxX = wave ? Math.min(originX + sizeX - 1, originX + sizeX / 2 + waveRadius) : originX + sizeX - 1;
+        final int minZ = wave ? Math.max(originZ, originZ + sizeZ / 2 - waveRadius) : originZ;
+        final int maxZ = wave ? Math.min(originZ + sizeZ - 1, originZ + sizeZ / 2 + waveRadius) : originZ + sizeZ - 1;
+        final int first = ((minZ >> 4) - minChunkZ) * chunksX + (minX >> 4) - minChunkX;
+        final int columns = (maxX >> 4) - (minX >> 4) + 1;
+        final int count = columns * ((maxZ >> 4) - (minZ >> 4) + 1);
+        final int start = first + chunkCursor / columns * chunksX + chunkCursor % columns;
+        dispatch(List.of(start), ignored -> {
+            final long deadline = System.nanoTime() + nanoBudget;
+            int remaining = blockBudget;
+            int local = start;
+            for (int i = 0; i < LOCAL_CHUNKS_PER_BATCH && !cancelled && !isFailed(); i++) {
+                final Slice volume = slice(local, lowY, highY, wave);
+                final SliceResult result = restoreSlice(local, volume, orderedOffset, remaining, deadline, wave);
+                remaining -= result.checks;
+                orderedOffset = result.next;
+                if (orderedOffset != volume.count()) break;
                 orderedOffset = 0;
-                if (++chunkCursor == totalChunks) {
+                if (++chunkCursor == count) {
                     chunkCursor = 0;
                     if (wave ? ++waveRadius > maxRadius : ++layerY == sizeY) phase = Phase.ENTITIES;
+                    break;
                 }
+                if (remaining <= 0 || System.nanoTime() >= deadline) break;
+                local = first + chunkCursor / columns * chunksX + chunkCursor % columns;
+                if (!world.isChunkLoaded(chunkX(local), chunkZ(local))
+                        || !org.bukkit.Bukkit.isOwnedByCurrentRegion(world, chunkX(local), chunkZ(local))) break;
             }
-            completeBatch(onBatchDone);
-        });
+            return CompletableFuture.completedFuture(null);
+        }, () -> completeBatch(onBatchDone));
     }
 
     private void applyDirtyBatch(final int blockBudget, final long nanoBudget, final Runnable onBatchDone) {
@@ -442,14 +515,16 @@ public final class RegenTask {
         runRegion(at, () -> {
             final Chunk chunk = world.getChunkAt(cx, cz);
             final long deadline = System.nanoTime() + nanoBudget;
+            final Counts counts = new Counts();
             for (int work = 0; dirtyCursor < dirty.length && work < blockBudget && !cancelled; work++) {
                 final long packed = dirty[dirtyCursor];
                 final int x = ChangeTracker.unpackX(packed);
                 final int z = ChangeTracker.unpackZ(packed);
                 if ((x >> 4) != cx || (z >> 4) != cz || (work > 0 && System.nanoTime() >= deadline)) break;
-                restoreVoxel(chunk, null, x, ChangeTracker.unpackY(packed), z);
+                restoreVoxel(chunk, null, x, ChangeTracker.unpackY(packed), z, counts);
                 dirtyCursor++;
             }
+            counts.publish();
             if (dirtyCursor == dirty.length) phase = Phase.ENTITIES;
             return CompletableFuture.completedFuture(null);
         }, () -> completeBatch(onBatchDone));
@@ -474,28 +549,33 @@ public final class RegenTask {
         final int count = slice.count();
         if (offset == count) return new SliceResult(offset, 0);
         final Chunk chunk = world.getChunkAt(chunkX(local), chunkZ(local));
-        final ChunkSections reader = nativePalette == null ? null : ChunkSections.read(chunk, world.getMinHeight());
+        final ChunkSections reader = !deltaSkip || nativePalette == null ? null : ChunkSections.read(chunk, world.getMinHeight());
         final int plane = slice.width * slice.depth;
         final int centerX = originX + sizeX / 2;
         final int centerY = originY + sizeY / 2;
         final int centerZ = originZ + sizeZ / 2;
+        final Counts counts = new Counts();
         int checks = 0;
+        int lastWrites = 0;
         while (offset < count && checks < blockBudget && !cancelled && !isFailed()) {
-            if (checks > 0 && System.nanoTime() >= deadline) break;
+            // A native equality check is cheap. Check the clock after each write or 32 reads.
+            if (checks > 0 && (counts.writes != lastWrites || (checks & 31) == 0)) {
+                if (System.nanoTime() >= deadline) break;
+                lastWrites = counts.writes;
+            }
             checks++;
             final int x = slice.x + offset % slice.width;
             final int y = slice.y + offset / plane;
             final int z = slice.z + offset / slice.width % slice.depth;
-            if (!wave && reader != null && uniformSections != null && offset % plane == 0) {
+            if (!wave && reader != null && uniformSections != null && offset % plane == 0 && (offset == 0 || (y & 15) == 0)) {
                 final int lastY = Math.min(slice.y + slice.height - 1, y | 15);
                 final int id = uniformSections.paletteId(chunkX(local), y, chunkZ(local));
                 if (id >= 0 && !exclusions.canIntersect(slice.x, y, slice.z,
                         slice.x + slice.width - 1, lastY, slice.z + slice.depth - 1)
                         && reader.allMatch(y, nativePalette[id], airFlags[id])) {
                     final int unchanged = (lastY - y + 1) * plane;
-                    visited.addAndGet(unchanged);
-                    skipped.addAndGet(unchanged);
-                    sectionSkipped.addAndGet(unchanged);
+                    counts.skips += unchanged;
+                    counts.sections += unchanged;
                     offset += unchanged;
                     continue;
                 }
@@ -505,46 +585,63 @@ public final class RegenTask {
                 offset += Math.min(slice.x + slice.width, centerX + waveRadius) - x;
                 continue;
             }
-            restoreVoxel(chunk, reader, x, y, z);
+            restoreVoxel(chunk, reader, x, y, z, counts);
             offset++;
         }
+        counts.publish();
         return new SliceResult(offset, checks);
     }
 
+    // A slice belongs to one region. Publish statistics once, avoiding shared writes per voxel.
+    private final class Counts {
+        int writes, skips, sections, protectedBlocks;
+
+        void publish() {
+            if (writes != 0) written.addAndGet(writes);
+            if (skips != 0) skipped.addAndGet(skips);
+            if (sections != 0) sectionSkipped.addAndGet(sections);
+            if (protectedBlocks != 0) excluded.addAndGet(protectedBlocks);
+            visited.addAndGet(writes + skips + protectedBlocks);
+        }
+    }
+
     private void restoreVoxel(final Chunk chunk, final @Nullable ChunkSections reader,
-                              final int x, final int y, final int z) {
+                              final int x, final int y, final int z, final Counts counts) {
         final int flat = snapshot.flatIndex(x, y, z, originX, originY, originZ);
         if (flat < 0) return;
-        visited.incrementAndGet();
         if (exclusions.contains(x, y, z)) {
-            excluded.incrementAndGet();
+            counts.protectedBlocks++;
             return;
         }
         final int id = ids[flat];
-        final byte[] tile = tiles.isEmpty() ? null : tiles.get(flat);
-        final Boolean nativeMatch = reader == null ? null : reader.matches(x, y, z, nativePalette[id], airFlags[id]);
-        if (Boolean.TRUE.equals(nativeMatch) && (tile == null || skipUnchangedTiles)) {
-            skipped.incrementAndGet();
-            return;
+        final byte[] tile = tilePalette[id] ? tiles.get(flat) : null;
+        final Object state = nativePalette == null ? null : nativePalette[id];
+        final Boolean nativeMatch = reader == null ? null : reader.matches(x, y, z, state, airFlags[id]);
+        Block block = null;
+        boolean same = Boolean.TRUE.equals(nativeMatch);
+        if (nativeMatch == null && deltaSkip) {
+            block = chunk.getBlock(x & 15, y, z & 15);
+            same = airFlags[id] ? block.getType().isAir() : block.getBlockData().equals(palette[id]);
         }
-        final Block block = chunk.getBlock(x & 15, y, z & 15);
-        final boolean same = nativeMatch != null ? nativeMatch : deltaSkip && ((airFlags[id] && block.getType().isAir())
-                || block.getBlockData().equals(palette[id]));
         if (same && (tile == null || skipUnchangedTiles)) {
-            skipped.incrementAndGet();
+            counts.skips++;
             return;
         }
-        if (!same && !FastBlockWriter.set(world, x, y, z, block, palette[id])) {
-            throw new IllegalStateException("Could not restore block at " + x + "," + y + "," + z);
+        if (!same && (state == null || !FastBlockWriter.nmsEnabled() || !NmsAccess.setBlock(world, x, y, z, state))) {
+            if (block == null) block = chunk.getBlock(x & 15, y, z & 15);
+            if (!FastBlockWriter.setBukkit(block, palette[id])) {
+                throw new IllegalStateException("Could not restore block at " + x + "," + y + "," + z);
+            }
         }
         if (tile != null) {
+            if (block == null) block = chunk.getBlock(x & 15, y, z & 15);
             try {
                 TileEntitySerializer.restore(block.getState(), tile);
             } catch (final RuntimeException error) {
                 throw new IllegalStateException("Could not restore tile at " + x + "," + y + "," + z, error);
             }
         }
-        written.incrementAndGet();
+        counts.writes++;
     }
 
     private CompletableFuture<Void> evacuateChunk(final int local) {
@@ -720,6 +817,9 @@ public final class RegenTask {
 
     private void completeBatch(final Runnable onBatchDone) {
         try {
+            synchronized (this) {
+                applying = false;
+            }
             if (isFailed() || cancelled) finish();
             else if (!done) reportProgress();
         } finally {

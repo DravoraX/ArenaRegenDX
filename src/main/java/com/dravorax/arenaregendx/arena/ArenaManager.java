@@ -50,6 +50,7 @@ public final class ArenaManager {
     private final SnapshotManager snapshotManager;
     private final SchedulerAdapter scheduler;
 
+    private final ArenaIndex index = new ArenaIndex();
     private final ConcurrentMap<String, Arena> arenas = new ConcurrentHashMap<>();
     private final java.util.Set<String> deleting = ConcurrentHashMap.newKeySet();
 
@@ -121,6 +122,7 @@ public final class ArenaManager {
                 loadExclusions(arena, a);
                 arena.setRegenSpeedPercent(a.getInt("regen-speed-percent", RegenSpeed.INHERIT));
                 arenas.put(name, arena);
+                index.update(arena, true);
                 count++;
             } catch (final Exception e) {
                 plugin.getSLF4JLogger().warn("Skipping malformed arena entry: {}", name, e);
@@ -188,6 +190,7 @@ public final class ArenaManager {
                 arenas.remove(sanitized, arena);
                 throw new IllegalArgumentException("Snapshot directory already exists for " + sanitized);
             }
+            index.update(arena, true);
         }
         saveArena(arena);
         return arena;
@@ -263,6 +266,8 @@ public final class ArenaManager {
                     throw error;
                 }
                 arenas.remove(oldName, old);
+                index.update(old, false);
+                index.update(renamed, true);
             }
         } catch (final java.io.IOException error) {
             if (snapshotManager.renameSnapshotDirectory(sanitized, oldName)) {
@@ -313,6 +318,7 @@ public final class ArenaManager {
                 }
                 deleting.add(key);
                 arenas.remove(key, existing);
+                index.update(existing, false);
             }
         }
         clearArenaRuntime(key);
@@ -415,7 +421,7 @@ public final class ArenaManager {
             synchronized (arena) {
                 if (arena.status() == ArenaStatus.SAVING) arena.setStatus(previous);
             }
-        });
+        }).copy();
     }
 
     /**
@@ -446,20 +452,12 @@ public final class ArenaManager {
      * First arena whose cuboid contains this voxel, or {@code null}.
      */
     public @Nullable Arena findContaining(@NotNull final String world, final int x, final int y, final int z) {
-        for (final Arena arena : arenas.values()) {
-            if (arena.worldName().equals(world) && arena.contains(x, y, z)) {
-                return arena;
-            }
-        }
-        return null;
+        final List<Arena> matches = index.find(world, x, y, z);
+        return matches.isEmpty() ? null : matches.getFirst();
     }
 
     public @NotNull List<Arena> findContainingAll(@NotNull final String world, final int x, final int y, final int z) {
-        final List<Arena> matches = new ArrayList<>();
-        for (final Arena arena : arenas.values()) {
-            if (arena.worldName().equals(world) && arena.contains(x, y, z)) matches.add(arena);
-        }
-        return matches;
+        return index.find(world, x, y, z);
     }
 
     public int count() {
@@ -576,7 +574,7 @@ public final class ArenaManager {
             for (final SnapshotMetadata m : list) {
                 if (m.snapshotId() > maxId) maxId = m.snapshotId();
             }
-            arena.onSnapshotSaved(maxId);
+            arena.setSnapshotStats(maxId, list.size());
             saveArena(arena);
         });
     }
@@ -594,7 +592,7 @@ public final class ArenaManager {
             for (final Arena arena : arenas.values()) {
                 // Never persist transient in-flight statuses across restarts.
                 if (arena.status() == ArenaStatus.REGENERATING || arena.status() == ArenaStatus.SAVING) {
-                    arena.setStatus(ArenaStatus.READY);
+                    arena.setStatus(arena.latestSnapshotId() > 0 ? ArenaStatus.READY : ArenaStatus.EMPTY);
                 }
                 writeArenaFields(cfg, arena);
             }

@@ -18,7 +18,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
-import java.lang.reflect.Constructor;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Method;
 import java.util.zip.GZIPInputStream;
 
@@ -42,7 +42,7 @@ public final class NmsAccess {
 
     private static final MethodHandle GET_HANDLE;
     private static final MethodHandle GET_NMS_STATE;
-    private static final Constructor<?> BLOCK_POS_CTOR;
+    private static final MethodHandle BLOCK_POS_CTOR;
     private static final MethodHandle SET_BLOCK;
     private static final Method GET_SNAPSHOT_NBT;
     private static final Method LOAD_NBT;
@@ -52,7 +52,7 @@ public final class NmsAccess {
     static {
         MethodHandle getHandle = null;
         MethodHandle getNmsState = null;
-        Constructor<?> blockPosCtor = null;
+        MethodHandle blockPosCtor = null;
         MethodHandle setBlock = null;
         Method getSnapshotNbt = null;
         Method loadNbt = null;
@@ -68,7 +68,9 @@ public final class NmsAccess {
             getNmsState = MethodHandles.lookup().unreflect(craftData.getMethod("getState"));
 
             Class<?> blockPos = load("net.minecraft.core.BlockPos");
-            blockPosCtor = blockPos.getConstructor(int.class, int.class, int.class);
+            blockPosCtor = MethodHandles.publicLookup()
+                    .unreflectConstructor(blockPos.getConstructor(int.class, int.class, int.class))
+                    .asType(MethodType.methodType(Object.class, int.class, int.class, int.class));
 
             final Class<?> nmsState = load("net.minecraft.world.level.block.state.BlockState");
             final Class<?> handleProbeType = craftWorld.getMethod("getHandle").getReturnType();
@@ -145,12 +147,12 @@ public final class NmsAccess {
         if (!AVAILABLE) return false;
         try {
             final Object level = GET_HANDLE.invoke(world);
-            final Object pos = BLOCK_POS_CTOR.newInstance(x, y, z);
+            final Object pos = (Object) BLOCK_POS_CTOR.invokeExact(x, y, z);
             return (boolean) SET_BLOCK.invoke(level, pos, nmsState, FLAGS_NO_PHYSICS);
         } catch (final Throwable t) {
             try {
                 final Object level = GET_HANDLE.invoke(world);
-                final Object pos = BLOCK_POS_CTOR.newInstance(x, y, z);
+                final Object pos = (Object) BLOCK_POS_CTOR.invokeExact(x, y, z);
                 return (boolean) SET_BLOCK.invoke(level, pos, nmsState, 2 | 16);
             } catch (final Throwable t2) {
                 return false;

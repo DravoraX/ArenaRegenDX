@@ -119,6 +119,7 @@ public final class SnapshotSerializer {
     public static byte @NotNull [] serialize(@NotNull final Snapshot snapshot,
                                              final int compression,
                                              final int compressionLevel) throws IOException {
+        validateCompression(compression == COMPRESSION_NONE ? 0 : FLAG_COMPRESSED, compression);
         final ByteArrayOutputStream byteOut = new ByteArrayOutputStream(8192);
         // Write header directly (uncompressed).
         final DataOutputStream header = new DataOutputStream(byteOut);
@@ -147,12 +148,10 @@ public final class SnapshotSerializer {
             deflater = null;
             body = byteOut;
         }
-        final DataOutputStream out = new DataOutputStream(body);
-        writeBody(out, snapshot);
-        out.flush();
-        body.close();
-        if (deflater != null) {
-            deflater.end();
+        try (final DataOutputStream out = new DataOutputStream(new java.io.BufferedOutputStream(body, 32768))) {
+            writeBody(out, snapshot);
+        } finally {
+            if (deflater != null) deflater.end();
         }
         return byteOut.toByteArray();
     }
@@ -255,6 +254,7 @@ public final class SnapshotSerializer {
         }
         final int flags = in.readUnsignedByte();
         final int compression = in.readUnsignedByte();
+        validateCompression(flags, compression);
         //noinspection ResultOfMethodCallIgnored
         in.readUnsignedByte(); // reserved
         final long createdAt = in.readLong();
@@ -277,7 +277,7 @@ public final class SnapshotSerializer {
         } else {
             throw new IOException("Unknown compression type: " + compression);
         }
-        try (final DataInputStream bodyIn = new DataInputStream(body)) {
+        try (final DataInputStream bodyIn = new DataInputStream(new java.io.BufferedInputStream(body, 32768))) {
             final Snapshot.Origin origin = version == VERSION
                     ? new Snapshot.Origin(new java.util.UUID(bodyIn.readLong(), bodyIn.readLong()),
                             bodyIn.readInt(), bodyIn.readInt(), bodyIn.readInt()) : null;
@@ -299,6 +299,9 @@ public final class SnapshotSerializer {
                                               final long createdAt, final Snapshot.Origin origin) throws IOException {
         // 1. Unique block data strings.
         final int totalBlocks = checkedBlockCount(sizeX, sizeY, sizeZ);
+        if (totalBlocks > Runtime.getRuntime().maxMemory() / 24) {
+            throw new IOException("Snapshot exceeds the block capacity of this server heap");
+        }
         final int uniqCount = readBounded(in, 1, Math.min(totalBlocks, MAX_RECORDS), "palette size");
         final PayloadBudget byteBudget = new PayloadBudget();
         final String[] uniq = new String[uniqCount];
@@ -353,6 +356,13 @@ public final class SnapshotSerializer {
         }
 
         return new Snapshot(sizeX, sizeY, sizeZ, createdAt, uniq, ids, tiles, entities, origin);
+    }
+
+    private static void validateCompression(final int flags, final int compression) throws IOException {
+        if (compression < COMPRESSION_NONE || compression > COMPRESSION_ZLIB
+                || flags != (compression == COMPRESSION_NONE ? 0 : FLAG_COMPRESSED)) {
+            throw new IOException("Invalid snapshot compression flags");
+        }
     }
 
     static int checkedBlockCount(final int x, final int y, final int z) throws IOException {
@@ -425,6 +435,7 @@ public final class SnapshotSerializer {
         final int version = in.readUnsignedByte();
         final int flags = in.readUnsignedByte();
         final int compression = in.readUnsignedByte();
+        validateCompression(flags, compression);
         in.readUnsignedByte(); // reserved
         final long createdAt = in.readLong();
         final int sizeX = in.readInt();
