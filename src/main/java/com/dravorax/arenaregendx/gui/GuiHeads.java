@@ -14,7 +14,6 @@ import org.jetbrains.annotations.NotNull;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.util.Base64;
 import java.util.UUID;
 
 /**
@@ -105,18 +104,11 @@ public final class GuiHeads {
         }
         try {
             final UUID uuid = UUID.nameUUIDFromBytes(("ardx-head:" + hash).getBytes(StandardCharsets.UTF_8));
-            final com.destroystokyo.paper.profile.PlayerProfile profile = Bukkit.createProfile(uuid, "ardx");
-            final String json = "{\"textures\":{\"SKIN\":{\"url\":\"http://textures.minecraft.net/texture/"
-                    + hash + "\"}}}";
-            final String value = Base64.getEncoder().encodeToString(json.getBytes(StandardCharsets.UTF_8));
-            profile.setProperty(new com.destroystokyo.paper.profile.ProfileProperty("textures", value));
-            try {
-                final PlayerTextures textures = profile.getTextures();
-                textures.setSkin(URI.create("https://textures.minecraft.net/texture/" + hash).toURL());
-                profile.setTextures(textures);
-            } catch (final Exception ignored) {
-            }
-            meta.setPlayerProfile(profile);
+            final var profile = Bukkit.createPlayerProfile(uuid, "ardx");
+            final PlayerTextures textures = profile.getTextures();
+            textures.setSkin(URI.create("https://textures.minecraft.net/texture/" + hash).toURL());
+            profile.setTextures(textures);
+            meta.setOwnerProfile(profile);
             head.setItemMeta(meta);
         } catch (final Exception ignored) {
             return new ItemStack(Material.PLAYER_HEAD);

@@ -7,6 +7,7 @@
 package com.dravorax.arenaregendx.regen;
 
 import com.dravorax.arenaregendx.ArenaRegenDXPlugin;
+import com.dravorax.arenaregendx.scheduler.ServerAccess;
 import com.dravorax.arenaregendx.arena.ChangeTracker;
 import com.dravorax.arenaregendx.arena.ExclusionIndex;
 import com.dravorax.arenaregendx.nms.ChunkSections;
@@ -268,7 +269,7 @@ public final class RegenTask {
             try {
                 callback.accept(this);
             } catch (final Throwable error) {
-                plugin.getSLF4JLogger().error("Regen completion handler failed", error);
+                ArenaRegenDXPlugin.LOG.error("Regen completion handler failed", error);
             }
         }
     }
@@ -278,7 +279,7 @@ public final class RegenTask {
             try {
                 onProgress.accept(progress());
             } catch (final RuntimeException error) {
-                plugin.getSLF4JLogger().debug("Regen progress handler failed", error);
+                ArenaRegenDXPlugin.LOG.debug("Regen progress handler failed", error);
             }
         }
     }
@@ -320,13 +321,7 @@ public final class RegenTask {
                 });
                 return;
             }
-            final int end = Math.min(totalChunks, phaseChunk + parallelism);
-            final List<Integer> batch = new ArrayList<>(end - phaseChunk);
-            for (int local = phaseChunk; local < end; local++) batch.add(local);
-            dispatch(batch, this::evacuateChunk, () -> {
-                phaseChunk = end;
-                endEvacuationBatch(onBatchDone);
-            });
+            applyRegionEntities(true, nanoBudget, onBatchDone);
         } else if (dirty != null) {
             applyDirtyBatch(blockBudget, nanoBudget, onBatchDone);
         } else if (mode == RegenMode.LAYER_BY_LAYER || mode == RegenMode.ANIMATED) {
@@ -356,24 +351,54 @@ public final class RegenTask {
             completeBatch(onBatchDone);
             return;
         }
-        final int width = singleThreaded ? 1 : Math.min(LOCAL_CHUNKS_PER_BATCH, parallelism * 2);
-        final List<Integer> batch = new ArrayList<>(width);
-        for (int local = phaseChunk; local < totalChunks && batch.size() < width; local++) {
-            if (!cleanedChunks[local]) batch.add(local);
+        applyRegionEntities(false, nanoBudget, onBatchDone);
+    }
+
+    // Dispatch disjoint ranges. Each worker may continue into adjacent chunks only while
+    // loaded and owned by this region. Unfinished ranges are revisited next tick.
+    private List<Integer> ranges(final int first, final int width, final int stride, final boolean blocks) {
+        final List<Integer> starts = new ArrayList<>(width);
+        for (int i = first; i < totalChunks && starts.size() < width;) {
+            if (blocks ? chunkOffsets[i] >= 0 : !cleanedChunks[i]) {
+                starts.add(i);
+                i += stride;
+            } else {
+                i++;
+            }
         }
+        return starts;
+    }
+
+    private boolean canContinue(final int local) {
+        return world.isChunkLoaded(chunkX(local), chunkZ(local))
+                && ServerAccess.owns(world, chunkX(local), chunkZ(local));
+    }
+
+    private void applyRegionEntities(final boolean evacuating, final long nanoBudget, final Runnable onBatchDone) {
+        final int width = singleThreaded ? 1 : parallelism;
+        final int stride = singleThreaded ? 1 : Math.clamp(LOCAL_CHUNKS_PER_BATCH / width, 1, 6);
         final Map<Thread, Long> deadlines = new ConcurrentHashMap<>();
-        dispatch(batch, local -> {
-            final long now = System.nanoTime();
-            final long deadline = deadlines.computeIfAbsent(Thread.currentThread(), thread -> now + nanoBudget);
-            if (now < deadline) {
-                restoreDecorations(local);
+        dispatch(ranges(phaseChunk, width, stride, false), start -> {
+            final long deadline = deadlines.computeIfAbsent(Thread.currentThread(), thread -> System.nanoTime() + nanoBudget);
+            final List<CompletableFuture<Void>> moves = new ArrayList<>();
+            for (int local = start; local < Math.min(totalChunks, start + stride); local++) {
+                if (cancelled || isFailed() || System.nanoTime() >= deadline) break;
+                if (cleanedChunks[local]) continue;
+                if (local != start && !canContinue(local)) break;
+                if (evacuating) moves.add(evacuateChunk(local));
+                else restoreDecorations(local);
                 cleanedChunks[local] = true;
             }
-            return CompletableFuture.completedFuture(null);
+            return CompletableFuture.allOf(moves.toArray(CompletableFuture[]::new));
         }, () -> {
             while (phaseChunk < totalChunks && cleanedChunks[phaseChunk]) phaseChunk++;
-            if (phaseChunk == totalChunks && !cancelled && !isFailed()) finish();
-            completeBatch(onBatchDone);
+            if (evacuating) {
+                if (phaseChunk == totalChunks) java.util.Arrays.fill(cleanedChunks, false);
+                endEvacuationBatch(onBatchDone);
+            } else {
+                if (phaseChunk == totalChunks && !cancelled && !isFailed()) finish();
+                completeBatch(onBatchDone);
+            }
         });
     }
 
@@ -385,24 +410,25 @@ public final class RegenTask {
         }
         final int width = mode == RegenMode.CHUNK_BY_CHUNK ? 1
                 : Math.min(parallelism, Math.max(1, Math.min(blockBudget / 256, (int) (nanoBudget / 500_000L))));
-        final List<Integer> batch = new ArrayList<>(width);
-        for (int local = chunkCursor; local < totalChunks && batch.size() < width; local++) {
-            if (chunkOffsets[local] >= 0) batch.add(local);
-        }
+        final int stride = singleThreaded || mode == RegenMode.CHUNK_BY_CHUNK ? 1
+                : Math.clamp(LOCAL_CHUNKS_PER_BATCH / width, 1, 6);
         final AtomicInteger remainingChecks = new AtomicInteger(blockBudget);
         final Map<Thread, Long> deadlines = new ConcurrentHashMap<>();
-        dispatch(batch, local -> {
-            final Slice volume = slice(local, originY, originY + sizeY - 1, false);
-            final long now = System.nanoTime();
-            final long deadline = deadlines.computeIfAbsent(Thread.currentThread(), thread -> now + nanoBudget);
-            if (now >= deadline) return CompletableFuture.completedFuture(null);
-            final int wanted = volume.count() - chunkOffsets[local];
-            final int before = remainingChecks.getAndUpdate(value -> Math.max(0, value - wanted));
-            final int budget = Math.min(wanted, before);
-            if (budget != 0) {
+        dispatch(ranges(chunkCursor, width, stride, true), start -> {
+            final long deadline = deadlines.computeIfAbsent(Thread.currentThread(), thread -> System.nanoTime() + nanoBudget);
+            for (int local = start; local < Math.min(totalChunks, start + stride); local++) {
+                if (cancelled || isFailed() || System.nanoTime() >= deadline) break;
+                if (chunkOffsets[local] < 0) continue;
+                if (local != start && !canContinue(local)) break;
+                final Slice volume = slice(local, originY, originY + sizeY - 1, false);
+                final int wanted = volume.count() - chunkOffsets[local];
+                final int before = remainingChecks.getAndUpdate(value -> Math.max(0, value - wanted));
+                final int budget = Math.min(wanted, before);
+                if (budget == 0) break;
                 final SliceResult result = restoreSlice(local, volume, chunkOffsets[local], budget, deadline, false);
                 remainingChecks.addAndGet(budget - result.checks);
                 chunkOffsets[local] = result.next == volume.count() ? -1 : result.next;
+                if (result.next != volume.count()) break;
             }
             return CompletableFuture.completedFuture(null);
         }, () -> {
@@ -438,7 +464,7 @@ public final class RegenTask {
         try {
             while (phaseChunk < totalChunks && !cancelled && !isFailed() && System.nanoTime() < deadline
                     && world.isChunkLoaded(chunkX(phaseChunk), chunkZ(phaseChunk))
-                    && org.bukkit.Bukkit.isOwnedByCurrentRegion(world, chunkX(phaseChunk), chunkZ(phaseChunk))) {
+                    && ServerAccess.owns(world, chunkX(phaseChunk), chunkZ(phaseChunk))) {
                 restoreDecorations(phaseChunk++);
             }
             if (phaseChunk == totalChunks && !cancelled && !isFailed()) finish();
@@ -448,12 +474,13 @@ public final class RegenTask {
     }
 
     private boolean canRunLocally(final int local) {
-        return singleThreaded && local < totalChunks && org.bukkit.Bukkit.isOwnedByCurrentRegion(world, chunkX(local), chunkZ(local))
+        return singleThreaded && local < totalChunks && ServerAccess.owns(world, chunkX(local), chunkZ(local))
                 && world.isChunkLoaded(chunkX(local), chunkZ(local));
     }
 
     private void prefetch(final int first) {
-        final int end = Math.min(totalChunks, first + Math.min(16, Math.max(8, parallelism * 2)));
+        if (!ServerAccess.PAPER) return;
+        final int end = Math.min(totalChunks, first + Math.min(24, Math.max(8, parallelism * 6)));
         lookahead.keySet().removeIf(local -> local < first || local >= end);
         for (int local = first; local < end; local++) {
             if (world.isChunkLoaded(chunkX(local), chunkZ(local))) continue;
@@ -501,7 +528,7 @@ public final class RegenTask {
                 if (remaining <= 0 || System.nanoTime() >= deadline) break;
                 local = first + chunkCursor / columns * chunksX + chunkCursor % columns;
                 if (!world.isChunkLoaded(chunkX(local), chunkZ(local))
-                        || !org.bukkit.Bukkit.isOwnedByCurrentRegion(world, chunkX(local), chunkZ(local))) break;
+                        || !ServerAccess.owns(world, chunkX(local), chunkZ(local))) break;
             }
             return CompletableFuture.completedFuture(null);
         }, () -> completeBatch(onBatchDone));
@@ -579,6 +606,14 @@ public final class RegenTask {
                     offset += unchanged;
                     continue;
                 }
+            }
+            if (!wave && reader != null && x == slice.x && slice.width > 1
+                    && !exclusions.canIntersect(x, y, z, x + slice.width - 1, y, z)
+                    && reader.matchesRow(x, y, z, slice.width, ids,
+                            snapshot.flatIndex(x - originX, y - originY, z - originZ), nativePalette, tilePalette)) {
+                counts.skips += slice.width;
+                offset += slice.width;
+                continue;
             }
             if (wave && Math.abs(y - centerY) < waveRadius && Math.abs(z - centerZ) < waveRadius
                     && Math.abs(x - centerX) < waveRadius) {
@@ -662,13 +697,13 @@ public final class RegenTask {
     private CompletableFuture<Void> moveEntity(final Entity entity, final Location destination) {
         final CompletableFuture<Void> move = new CompletableFuture<>();
         final Runnable retired = () -> move.complete(null);
-        final var task = entity.getScheduler().run(plugin, ignored -> {
+        ServerAccess.onEntity(plugin, entity, () -> {
             if (cancelled || isFailed()) {
                 move.complete(null);
                 return;
             }
             try {
-                entity.teleportAsync(destination).whenComplete((success, error) -> {
+                ServerAccess.teleport(entity, destination).whenComplete((success, error) -> {
                     if (error != null) move.completeExceptionally(error);
                     else if (Boolean.TRUE.equals(success)) move.complete(null);
                     else move.completeExceptionally(new IllegalStateException("Could not move entity to safety"));
@@ -677,7 +712,6 @@ public final class RegenTask {
                 move.completeExceptionally(error);
             }
         }, retired);
-        if (task == null) retired.run();
         return move;
     }
 
@@ -788,7 +822,7 @@ public final class RegenTask {
             }
         };
         final Runnable schedule = () -> {
-            if (org.bukkit.Bukkit.isOwnedByCurrentRegion(at)) ownedWork.run();
+            if (ServerAccess.owns(at)) ownedWork.run();
             else scheduler.runAtLocation(at, ownedWork,
                     () -> settle.accept(new IllegalStateException("Could not schedule restore at " + at)));
         };
@@ -796,7 +830,7 @@ public final class RegenTask {
             if (world.isChunkLoaded(at.getBlockX() >> 4, at.getBlockZ() >> 4)) {
                 schedule.run();
             } else {
-                final var load = prefetched != null && !prefetched.isDone() ? prefetched : world.getChunkAtAsync(at, true);
+                final var load = prefetched != null && !prefetched.isDone() ? prefetched : ServerAccess.load(world, at.getBlockX() >> 4, at.getBlockZ() >> 4);
                 load.whenComplete((chunk, loadFailure) -> {
                     if (loadFailure != null || chunk == null) {
                         settle.accept(loadFailure != null ? loadFailure : new IllegalStateException("Could not load " + at));

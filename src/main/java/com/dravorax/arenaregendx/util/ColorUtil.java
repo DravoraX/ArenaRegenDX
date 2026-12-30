@@ -5,38 +5,55 @@
 
 package com.dravorax.arenaregendx.util;
 
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.minimessage.MiniMessage;
-import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
-import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
+import com.dravorax.arenaregendx.scheduler.ServerAccess;
+import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-/**
- * Centralised text utilities built on the Adventure API.
- *
- * <p>All user-facing strings in ArenaRegenDX are authored as MiniMessage
- * templates (e.g. {@code <gold>Arena <yellow><name> <reset>created!}). This
- * class provides safe parsing helpers and a legacy fallback for components that
- * must be embedded inside legacy-aware APIs (e.g. inventory titles pre-1.20.5).</p>
- *
- * <p>A single shared {@link MiniMessage} instance is used for caching/perf.</p>
- *
- * @author DravoraX
- * @since 1.0.0
- */
+/** Format the plugin's MiniMessage templates for Bukkit inventory, chat and action bar APIs. */
 public final class ColorUtil {
+    private static final java.util.regex.Pattern TAG = java.util.regex.Pattern.compile("<([^>]+)>");
 
-    /** Shared MiniMessage instance with strict parsing (bad tags are stripped, not thrown). */
-    private static final MiniMessage MINI = MiniMessage.builder()
-            .strict(false)
-            .build();
+    // Only loaded on Paper. Spigot and CraftBukkit don't ship Adventure.
+    private static final class PaperText {
+        static final net.kyori.adventure.text.minimessage.MiniMessage MINI =
+                net.kyori.adventure.text.minimessage.MiniMessage.miniMessage();
+        static final net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer LEGACY =
+                net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.builder()
+                        .character('§').hexColors().useUnusualXRepeatedCharacterHexFormat().build();
 
-    /** Legacy serializer for the rare legacy-only APIs. Uses the ampersand section char. */
-    private static final LegacyComponentSerializer LEGACY = LegacyComponentSerializer.builder()
-            .character('&')
-            .hexColors()
-            .build();
+        static String render(final String input) {
+            return LEGACY.serialize(MINI.deserialize(input));
+        }
+
+        static void actionBar(final Player player, final String text) {
+            player.sendActionBar(LEGACY.deserialize(text));
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static final class SpigotText {
+        private static volatile boolean available = hasSpigotChat();
+
+        private static boolean hasSpigotChat() {
+            try {
+                Player.class.getMethod("spigot");
+                return true;
+            } catch (final NoSuchMethodException | LinkageError unavailable) {
+                return false;
+            }
+        }
+        static void actionBar(final Player player, final String text) {
+            if (!available) return;
+            try {
+                player.spigot().sendMessage(net.md_5.bungee.api.ChatMessageType.ACTION_BAR,
+                        net.md_5.bungee.api.chat.TextComponent.fromLegacyText(text));
+            } catch (final UnsupportedOperationException | LinkageError unsupported) {
+                // CraftBukkit can expose the Spigot stub without implementing action bars.
+                available = false;
+            }
+        }
+    }
 
     private static final char[] SMALL_CAPS = new char[128];
 
@@ -53,41 +70,29 @@ public final class ColorUtil {
         // utility class
     }
 
-    /**
-     * Parse a MiniMessage string into a Component.
-     *
-     * @param input the MiniMessage template (may be {@code null} → returns empty).
-     * @return the parsed component, never {@code null}.
-     */
-    public static @NotNull Component mini(@Nullable final String input) {
-        if (input == null || input.isEmpty()) {
-            return Component.empty();
-        }
-        return MINI.deserialize(input);
+    public static @NotNull String mini(@Nullable final String input) {
+        if (input == null || input.isEmpty()) return "";
+        if (ServerAccess.PAPER) return PaperText.render(input);
+        return TAG.matcher(input).replaceAll(match -> {
+            final String tag = match.group(1);
+            if (tag.startsWith("/")) return "§r";
+            if (tag.startsWith("gradient:")) return "§6";
+            try {
+                return org.bukkit.ChatColor.valueOf(tag.toUpperCase(java.util.Locale.ROOT)).toString();
+            } catch (final IllegalArgumentException unknown) {
+                return "";
+            }
+        });
     }
 
-    /**
-     * Parse a MiniMessage template with tag resolvers (for variable substitution).
-     *
-     * @param input     the template.
-     * @param resolvers tag resolvers (e.g. {@code Placeholder.component("name", ...)}).
-     * @return the parsed component.
-     */
-    public static @NotNull Component mini(@Nullable final String input, final TagResolver @NotNull ... resolvers) {
-        if (input == null || input.isEmpty()) {
-            return Component.empty();
-        }
-        return MINI.deserialize(input, resolvers);
+    public static void selectionMessage(final Player player, final String text) {
+        actionBar(player, text);
+        if (!ServerAccess.PAPER && !SpigotText.available) player.sendMessage(text);
     }
 
-    /**
-     * Convert a Component to a legacy-section string. Use sparingly — prefer Components.
-     *
-     * @param component the component.
-     * @return the legacy string.
-     */
-    public static @NotNull String legacy(@NotNull final Component component) {
-        return LEGACY.serialize(component);
+    public static void actionBar(final Player player, final String text) {
+        if (ServerAccess.PAPER) PaperText.actionBar(player, text);
+        else SpigotText.actionBar(player, text);
     }
 
     /**
@@ -102,7 +107,7 @@ public final class ColorUtil {
             return "";
         }
         // Strip legacy ampersand codes & MiniMessage tags.
-        String s = input.replaceAll("&[0-9a-fk-orA-FK-OR]", "");
+        String s = input.replaceAll("[&§][0-9a-fk-orA-FK-OR]", "");
         s = s.replaceAll("<[^>]*>", "");
         return s;
     }

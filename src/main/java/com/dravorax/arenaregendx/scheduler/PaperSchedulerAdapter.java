@@ -137,7 +137,7 @@ public final class PaperSchedulerAdapter implements SchedulerAdapter {
 
     @Override
     public @NotNull String implementationName() {
-        return "Paper";
+        return ServerAccess.PAPER ? "Paper" : "Bukkit";
     }
 
     // ---- helpers ----
@@ -164,7 +164,7 @@ public final class PaperSchedulerAdapter implements SchedulerAdapter {
             try {
                 r.run();
             } catch (final Throwable t) {
-                plugin.getSLF4JLogger().error("Unhandled exception in scheduled task", t);
+                com.dravorax.arenaregendx.ArenaRegenDXPlugin.LOG.error("Unhandled exception in scheduled task", t);
             }
         };
     }

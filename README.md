@@ -1,9 +1,9 @@
 # ArenaRegenDX
 
-High-performance arena snapshot and restore for **Paper 1.21.8+** and **Folia 1.21.8+**.
+Arena snapshot and restore for **Folia, Paper, Spigot and CraftBukkit**, targeting Minecraft **1.21.11 through 26.3**. See [tested builds and timings](BENCHMARKS.md).
 
 **Author:** DravoraX  
-**Version:** 2.2.0
+**Version:** 2.3.0
 
 **License:** Licensed exclusively to DravoraX. All rights reserved.
 
@@ -32,6 +32,15 @@ left-click / right-click           pos 1 (lime) and pos 2 (aqua)
 Sphere around you: `/ardx exclude sphere warzone spawn 16`  
 Vertical column: `/ardx exclude cylinder warzone spawn 12`
 
+## Upgrading to 2.3.0
+
+Replace the old plugin JAR while the server is stopped. Keep the snapshots and configuration. Use the Java version required by your server. The 26.3 tests used Java 25.
+
+- Automatic and damage-triggered resets now default to the time-budgeted `INSTANT` mode. This also applies to arenas with the old `async-regen` flag. To keep the layer effect, select it in the arena editor or set `auto-regen-mode: LAYER_BY_LAYER` in the arena entry while the server is stopped.
+- `delta-skip: true` in `performance.yml` skips matching blocks by default. Existing explicit overrides are preserved. Check `/ardx status` and the applied, skipped and excluded counts after `/ardx regen`. By default chests and other tiles still refresh their contents even when the block state matches.
+- `/ardx preview <arena>` lasts 45 seconds. Approach a wall in the arena world. The overlay follows your height on tall walls, even during wand selection. Check `enabled` and `view-distance-blocks` in `particles.yml` if no border is visible. The default distance is 80 blocks.
+- Spigot and CraftBukkit use synchronous chunk loading and Bukkit block operations. Preload arenas for better performance. On plain CraftBukkit, wand coordinates appear in chat and hotbar progress is unavailable. Capture snapshots on the server that will restore them. Paper-specific NBT and item payloads may require Paper or Folia.
+
 ## Restore engine
 
 - Pre-parsed BlockData palette (no string parse per block)
@@ -51,7 +60,7 @@ Reset countdowns and progress appear above the hotbar. Players in the arena and 
 
 ## Performance settings
 
-New installations use a limit of 65,536 checks per batch and a 6 ms time target in `performance.yml`. Existing files keep their configured limits. To try the higher throughput setting on an older installation, change `max-block-budget` and run `/ardx reload`. A matching uniform section takes one check. The speed multiplier raises the check limit, while the time target stays capped. Both limits shrink when recent ticks slow down.
+New installations use a limit of 65,536 checks per batch and a 6 ms time target in `performance.yml`. Existing files keep their configured limits. To try the higher throughput setting on an older installation, change `max-block-budget` and run `/ardx reload`. A matching native row or uniform section takes one check. On Folia, workers can continue through adjacent loaded chunks owned by the same region within the budget. The speed multiplier raises the check limit, while the time target stays capped. Both limits shrink when recent ticks slow down.
 
 Start with `INSTANT` for throughput. It still yields between batches. Choose `LAYER_BY_LAYER` or `ANIMATED` when visual order matters. Capture also yields during tall chunks. On a busy server, lower `max-tick-millis` and measure again with representative players and damage. The time target applies to batches, not the entire server tick. Individual world operations, chunk loading, entity work and garbage collection can take longer. Keep an arena out of play until completion. Cancellation stops further batches and does not roll back completed writes.
 
@@ -64,7 +73,7 @@ Main command: `/ardx` (aliases: `arenaregendx`, `arenaregen`, `sregen`, `sar`)
 | Command | Purpose |
 |---------|---------|
 | `/ardx wand` | Selection wand (dust overlay) |
-| `/ardx create <name>` | Create arena + snapshot |
+| `/ardx create <name> [autoResetSeconds] [mode]` | Create arena + snapshot |
 | `/ardx exclude add <arena> <zone>` | Cuboid exclusion from wand |
 | `/ardx exclude sphere <arena> <zone> [r]` | Sphere at your feet |
 | `/ardx exclude cylinder <arena> <zone> <r>` | Full-height cylinder |
@@ -96,12 +105,12 @@ New captures record the world UUID and arena origin. Existing version 1 snapshot
 gradlew.bat jar
 ```
 
-Output: `build/libs/ArenaRegenDX-2.2.0.jar`
+Output: `build/libs/ArenaRegenDX-2.3.0.jar`
 
 Requires JDK 21. Run `gradlew.bat check` to verify snapshot versions, compression modes, malformed data handling, section boundaries, arena lookups and dirty tracking.
 
 ### Measuring restores
 
-Run `gradlew.bat benchmarkJar` to build the optional benchmark fixture. Install it beside the main plugin **only on a disposable server with a fresh flat world**. It changes blocks, creates arenas and runs automatically. Stop the server after `AUDIT_FIXTURE_DONE`. Verify that the log contains 27 `BENCH_RESULT` lines and `QUEUE_CHECKS_PASSED`, with no `BENCH_FAILED`.
+Run `gradlew.bat benchmarkJar` to build the optional benchmark fixture. Install it beside the main plugin **only on a disposable server with a fresh flat world**. It changes blocks, creates arenas and runs automatically. Stop the server after `AUDIT_FIXTURE_DONE`. On Spigot or CraftBukkit, verify `BUKKIT_CHECKS_PASSED` for the smaller block and metadata test. On Paper or Folia, verify that the log contains 30 `BENCH_RESULT` lines and `QUEUE_CHECKS_PASSED`, with no `BENCH_FAILED`.
 
-The fixture checks every block in four generated arenas, including a 1,048,576-block arena, plus chest contents, a display and an exclusion. It also exercises all four restore modes and queues three rounds of 12 more arenas. See [test results and limitations](BENCHMARKS.md) for the test setup and log fields.
+The fixture checks every block in five generated arenas, including sparse and dense 1,048,576-block arenas, plus chest contents, a display and an exclusion. It also exercises all four restore modes and queues three rounds of 12 more arenas. See [test results and limitations](BENCHMARKS.md) for the test setup and log fields.

@@ -111,7 +111,7 @@ public final class ConfigManager {
         try {
             saveArenasChecked(arenasConfig);
         } catch (final java.io.IOException e) {
-            plugin.getSLF4JLogger().error("Could not save arenas.yml", e);
+            ArenaRegenDXPlugin.LOG.error("Could not save arenas.yml", e);
         }
     }
 
@@ -179,7 +179,7 @@ public final class ConfigManager {
         try {
             c.save(file(fileName));
         } catch (final java.io.IOException e) {
-            plugin.getSLF4JLogger().error("Could not save {}", fileName, e);
+            ArenaRegenDXPlugin.LOG.error("Could not save {}", fileName, e);
         }
     }
 
@@ -217,7 +217,7 @@ public final class ConfigManager {
                     disk.createNewFile();
                 }
             } catch (final java.io.IOException e) {
-                plugin.getSLF4JLogger().error("Could not extract default config: {}", name, e);
+                ArenaRegenDXPlugin.LOG.error("Could not extract default config: {}", name, e);
             }
         }
 
@@ -230,7 +230,7 @@ public final class ConfigManager {
                 }
             }
         } catch (final Exception e) {
-            plugin.getSLF4JLogger().warn("Could not load bundled default for {}", name, e);
+            ArenaRegenDXPlugin.LOG.warn("Could not load bundled default for {}", name, e);
         }
 
         // Load the user file.
@@ -238,7 +238,7 @@ public final class ConfigManager {
         try {
             user.load(disk);
         } catch (final Exception e) {
-            plugin.getSLF4JLogger().error("Could not load {} — using defaults only", name, e);
+            ArenaRegenDXPlugin.LOG.error("Could not load {} — using defaults only", name, e);
         }
         // Merge: user values override defaults.
         user.setDefaults(defaults);

@@ -2,8 +2,7 @@ package com.dravorax.arenaregendx.regen;
 
 import com.dravorax.arenaregendx.ArenaRegenDXPlugin;
 import com.dravorax.arenaregendx.arena.Arena;
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.format.NamedTextColor;
+import com.dravorax.arenaregendx.util.ColorUtil;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.Nullable;
@@ -44,37 +43,36 @@ final class RegenFeedback {
         if (sentUpdate && now - lastUpdate < PROGRESS_INTERVAL) return;
         sentUpdate = true;
         lastUpdate = now;
-        final Component status = Component.text(arena.name(), NamedTextColor.GOLD)
-                .append(Component.text("  ·  ", NamedTextColor.DARK_GRAY))
-                .append(Component.text(task.progressLabel(), NamedTextColor.WHITE));
+        final String status = ColorUtil.mini("<gold>" + arena.name() + " <dark_gray> · <white>" + task.progressLabel());
         for (final Player player : plugin.getServer().getOnlinePlayers()) {
-            player.getScheduler().run(plugin, ignored -> {
+            plugin.scheduler().runAtEntity(player, () -> {
                 if (finished) return;
                 final var at = player.getLocation();
                 final boolean inside = arena.worldName().equals(player.getWorld().getName())
                         && arena.contains(at.getBlockX(), at.getBlockY(), at.getBlockZ());
                 if (inside) include(player);
-                if (inside || player.equals(requester)) player.sendActionBar(status);
-            }, null);
+                if (inside || player.equals(requester)) ColorUtil.actionBar(player, status);
+            });
         }
     }
 
-    void finish(final boolean success) {
+    void finish(final boolean success, final RegenTask task, final long millis) {
         finished = true;
         if (!success || !plugin.isEnabled()) return;
-        final Component message = Component.text(arena.name(), NamedTextColor.GOLD)
-                .append(Component.text(" is ready.", NamedTextColor.GREEN));
+        final String message = ColorUtil.mini("<gold>" + arena.name() + " <green>is ready.");
+        final String details = message + ColorUtil.mini(" <gray>" + task.blocksApplied() + " applied, "
+                + task.blocksSkipped() + " skipped, " + task.blocksExcluded() + " excluded in " + millis + " ms.");
         plugin.scheduler().runGlobal(() -> {
-            if (requester != null && !(requester instanceof Player)) requester.sendMessage(message);
+            if (requester != null && !(requester instanceof Player)) requester.sendMessage(details);
             for (final Player player : plugin.getServer().getOnlinePlayers()) {
-                player.getScheduler().run(plugin, ignored -> {
+                plugin.scheduler().runAtEntity(player, () -> {
                     final var at = player.getLocation();
                     final boolean inside = arena.worldName().equals(player.getWorld().getName())
                             && arena.contains(at.getBlockX(), at.getBlockY(), at.getBlockZ());
                     if (inside || affected.contains(player.getUniqueId()) || player.equals(requester)) {
-                        player.sendMessage(message);
+                        player.sendMessage(player.equals(requester) ? details : message);
                     }
-                }, null);
+                });
             }
         });
     }

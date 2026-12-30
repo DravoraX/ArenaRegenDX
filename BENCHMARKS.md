@@ -1,4 +1,48 @@
-# ArenaRegenDX 2.2.0 test results
+# ArenaRegenDX 2.3.0 test results
+
+## Minecraft 26.3
+
+Timings cover the API request through completion. Each cell below shows the median in milliseconds for three runs with loaded chunks after warmup. The dense rebuild used two measured runs with safe mode enabled. One protected position remained changed in every test.
+
+| Scenario | Positions | Applied | Skipped | Folia 2.2.0 | Folia 2.3.0 | Paper 2.3.0 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Duel | 8,192 | 284 | 7,907 | 145 | 199 | 98 |
+| Match | 81,920 | 646 | 81,273 | 251 | 150 | 53 |
+| Warzone | 221,184 | 73,728 | 147,455 | 795 | 597 | 445 |
+| Million | 1,048,576 | 259 | 1,048,316 | 1,249 | 398 | 299 |
+| Dense | 1,048,576 | 1,048,575 | 0 | — | 5,162 | 3,740 |
+
+The 128 × 64 × 128 sparse case included 204,800 positions skipped in uniform sections. The remaining checks compare current block states against the snapshot, including edits made without tracked events. With all 64 chunks unloaded and the snapshot cache cleared, the same Folia restore took 3.00 and 6.00 seconds. The small duel took an extra tick at the median on Folia. The largest improvement was on the sparse million-block arena.
+
+The dense Folia runs applied 1,048,575 positions each in **5.33 and 4.99 seconds**. They included a chest refill. The longest measured gap between callbacks in the sampled region was 52.88 ms during these two runs. Callback spacing includes the normal 50 ms tick interval and does not measure plugin CPU time. The [raw results](benchmarks-26.3.csv) include cold starts, warmups, outliers and the three other restore modes. Zero gap samples means the restore finished before two callbacks could be observed.
+
+Tests ran on Windows, Java 25, four processors exposed to the JVM and a 1,200 MiB heap limit, with Folia 26.3 build 31 and Paper 26.3 build 278. Each disposable flat server ran the production plugin and the benchmark with no players. Folia ran while other build tasks used the host. The final CraftBukkit wand feedback fix came after the Folia timing run and left the restore engine unchanged. Paper ran separately with no other test servers. The CSV also includes an earlier Paper run marked `Paper-shared` during which other servers were starting. Its warzone median rose to 3.13 seconds. That run logged a watchdog dump in Spark after the test suite completed, during post-test heap inspection. The 6 ms batch target cannot bound chunk loading, individual world operations, other plugins or garbage collection. No production load or long-duration soak was simulated.
+
+## Correctness and retention
+
+- Each full run checked every position, exclusions, chest contents and a text display. The queue test exercised duplicates, cancellation, and three rounds of 12 tall, offset arenas. The 36 unchanged restores each reported 72,828 skipped and zero applied.
+- After clearing the snapshot cache and waiting 40 ticks, two live heap histograms per server showed no retained `Snapshot`, `RegenTask` or `RegenFeedback` instances. This is a check on the tested workloads only.
+- Bukkit fallback tests used a 16,384-position area, cleared the snapshot cache, changed a stone block, emptied the chest and removed the item display. They verified both named items after restoring, with two applied and 16,382 skipped. These checks passed on Spigot 1.21.11, 26.1.2, 26.2 and 26.3 and on CraftBukkit 26.3.
+- Connected local protocol clients checked wand selection, the tall wall preview with and without a selection, and the counts for unchanged and single-edit restores on Paper, Spigot and Folia 1.21.11 and on Folia and CraftBukkit 26.3. These checks verified the particle coordinates over the network. They did not render the game. The tests sampled builds in the target range.
+
+### Repeating the wall test
+
+Use only a fresh disposable 26.3 server bound to `127.0.0.1` on port `28649`. Install only the regular plugin JAR. The test expects a flat world named `world`, a local offline test player named `ArenaTester` with operator permissions and an empty inventory, and this entry in `plugins/ArenaRegenDX/arenas.yml` before startup. Keep this offline test environment isolated.
+
+```yaml
+arenas:
+  tower:
+    world: world
+    origin: { x: 1, y: -64, z: -128 }
+    size: { x: 160, y: 384, z: 256 }
+    status: EMPTY
+```
+
+Run `python src/benchmark/client/preview263.py` once after the server is ready. It modifies blocks, creates `pit`, exercises both wand clicks and two resets, then prints `PREVIEW_AND_DELTA_PASSED` on success. The client uses protocol 777 and the standard library. See the [server test instructions](README.md#measuring-restores) for the separate restore benchmark.
+
+---
+
+# Historical results for ArenaRegenDX 2.2.0
 
 ## Restore time
 

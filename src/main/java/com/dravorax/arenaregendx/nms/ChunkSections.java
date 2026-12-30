@@ -40,6 +40,25 @@ public final class ChunkSections {
         }
     }
 
+    /** Check one contiguous row in this section. Tiles must take the full restore path. */
+    public boolean matchesRow(final int x, final int y, final int z, final int width,
+                              final int[] ids, final int flat, final Object[] palette, final boolean[] tiles) {
+        final Object section = at(y);
+        if (section == null) return false;
+        try {
+            for (int i = 0; i < width; i++) {
+                final int id = ids[flat + i];
+                if (tiles[id] || palette[id] == null ||
+                        (Object) ACCESS.state.invokeExact(section, (x + i) & 15, y & 15, z & 15) != palette[id]) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (final Throwable unavailable) {
+            return false;
+        }
+    }
+
     public boolean allMatch(final int y, final @Nullable Object expected, final boolean air) {
         final Object section = at(y);
         if (section == null || expected == null) return false;

@@ -93,7 +93,7 @@ public final class ArenaRegenAPI {
                                                          @NotNull final Location pos1,
                                                          @NotNull final Location pos2) {
         return CompletableFuture.supplyAsync(() ->
-                arenaManager().createArena(name, world, pos1, pos2, 0, true));
+                arenaManager().createArena(name, world, pos1, pos2, 0, false));
     }
 
     /**

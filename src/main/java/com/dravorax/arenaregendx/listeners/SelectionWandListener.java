@@ -11,7 +11,6 @@ import com.dravorax.arenaregendx.arena.ArenaSelectionManager;
 import com.dravorax.arenaregendx.config.ConfigManager;
 import com.dravorax.arenaregendx.config.Settings;
 import com.dravorax.arenaregendx.util.ColorUtil;
-import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Sound;
@@ -81,12 +80,12 @@ public final class SelectionWandListener implements Listener {
         final boolean pos1 = action == Action.LEFT_CLICK_BLOCK || action == Action.LEFT_CLICK_AIR;
         if (pos1) {
             selectionManager.setPos1(player, clicked.getLocation());
-            player.sendActionBar(ColorUtil.mini("<green>Pos 1 <dark_gray>» <yellow>"
+            ColorUtil.selectionMessage(player, ColorUtil.mini("<green>Pos 1 <dark_gray>» <yellow>"
                     + clicked.getX() + ", " + clicked.getY() + ", " + clicked.getZ()));
             playSound(player, sounds.selectPos1);
         } else {
             selectionManager.setPos2(player, clicked.getLocation());
-            player.sendActionBar(ColorUtil.mini("<aqua>Pos 2 <dark_gray>» <yellow>"
+            ColorUtil.selectionMessage(player, ColorUtil.mini("<aqua>Pos 2 <dark_gray>» <yellow>"
                     + clicked.getX() + ", " + clicked.getY() + ", " + clicked.getZ()));
             playSound(player, sounds.selectPos2);
         }
@@ -112,10 +111,10 @@ public final class SelectionWandListener implements Listener {
         if (mark != null && mark == (byte) 1) {
             return true;
         }
-        if (!meta.hasDisplayName() || meta.displayName() == null) {
+        if (!meta.hasDisplayName() || meta.getDisplayName().isEmpty()) {
             return false;
         }
-        final String plain = ColorUtil.plain(ColorUtil.legacy(meta.displayName()));
+        final String plain = ColorUtil.plain(meta.getDisplayName());
         return plain.contains("ArenaRegenDX") && plain.toLowerCase().contains("wand");
     }
 
@@ -136,8 +135,8 @@ public final class SelectionWandListener implements Listener {
         final ItemStack wand = new ItemStack(Material.GOLDEN_AXE);
         final ItemMeta meta = wand.getItemMeta();
         if (meta != null) {
-            meta.displayName(ColorUtil.mini(WAND_DISPLAY_NAME));
-            meta.lore(java.util.List.of(
+            meta.setDisplayName(ColorUtil.mini(WAND_DISPLAY_NAME));
+            meta.setLore(java.util.List.of(
                     ColorUtil.mini("<green>Left click <dark_gray>» <white>position 1"),
                     ColorUtil.mini("<aqua>Right click <dark_gray>» <white>position 2"),
                     ColorUtil.mini("<gray>Gold dust box shows the selected volume."),
@@ -153,6 +152,4 @@ public final class SelectionWandListener implements Listener {
         return wand;
     }
 
-    @SuppressWarnings("unused")
-    private static final Class<Component> UNUSED = Component.class;
 }

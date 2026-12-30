@@ -6,7 +6,6 @@
 package com.dravorax.arenaregendx.gui;
 
 import com.dravorax.arenaregendx.util.ColorUtil;
-import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
@@ -120,13 +119,13 @@ public final class GuiItems {
         if (meta == null) {
             return item;
         }
-        meta.displayName(ColorUtil.mini(name));
+        meta.setDisplayName(ColorUtil.mini(name));
         if (lore != null && !lore.isEmpty()) {
-            final List<Component> loreComp = new ArrayList<>(lore.size());
+            final List<String> loreComp = new ArrayList<>(lore.size());
             for (final String line : lore) {
                 loreComp.add(ColorUtil.mini(line));
             }
-            meta.lore(loreComp);
+            meta.setLore(loreComp);
         }
         meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES, ItemFlag.HIDE_ENCHANTS,
                 ItemFlag.HIDE_UNBREAKABLE, ItemFlag.HIDE_DESTROYS, ItemFlag.HIDE_PLACED_ON);
@@ -141,7 +140,7 @@ public final class GuiItems {
         final ItemStack item = new ItemStack(material);
         final ItemMeta meta = item.getItemMeta();
         if (meta != null) {
-            meta.displayName(Component.empty());
+            meta.setDisplayName(" ");
             meta.setHideTooltip(true);
             meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
             item.setItemMeta(meta);

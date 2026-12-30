@@ -110,7 +110,12 @@ public final class EntitySerializer {
         } catch (final IOException e) {
             throw new IllegalStateException("Could not decode " + payload.type(), e);
         }
-        return entity.spawnAt(loc) ? entity : null;
+        if (com.dravorax.arenaregendx.scheduler.ServerAccess.PAPER) {
+            return entity.spawnAt(loc) ? entity : null;
+        }
+        // A new Bukkit entity can be alive before its chunk starts ticking.
+        final Entity added = world.addEntity(entity);
+        return added.isDead() ? null : added;
     }
 
     // -----------------------------------------------------------------------
@@ -152,16 +157,15 @@ public final class EntitySerializer {
             out.writeBoolean(a.hasGravity());
             out.writeBoolean(a.isCustomNameVisible());
             out.writeBoolean(a.isGlowing());
-            // Use modern Component-based custom name API.
-            final var nameComp = a.customName();
-            writeNullableString(out, nameComp == null ? "" : com.dravorax.arenaregendx.util.ColorUtil.legacy(nameComp));
+            final var nameComp = a.getCustomName();
+            writeNullableString(out, nameComp == null ? "" : nameComp);
             // Equipment.
-            writeItem(out, a.getItem(EquipmentSlot.HEAD));
-            writeItem(out, a.getItem(EquipmentSlot.CHEST));
-            writeItem(out, a.getItem(EquipmentSlot.LEGS));
-            writeItem(out, a.getItem(EquipmentSlot.FEET));
-            writeItem(out, a.getItem(EquipmentSlot.HAND));
-            writeItem(out, a.getItem(EquipmentSlot.OFF_HAND));
+            writeItem(out, a.getEquipment().getItem(EquipmentSlot.HEAD));
+            writeItem(out, a.getEquipment().getItem(EquipmentSlot.CHEST));
+            writeItem(out, a.getEquipment().getItem(EquipmentSlot.LEGS));
+            writeItem(out, a.getEquipment().getItem(EquipmentSlot.FEET));
+            writeItem(out, a.getEquipment().getItem(EquipmentSlot.HAND));
+            writeItem(out, a.getEquipment().getItem(EquipmentSlot.OFF_HAND));
             // Pose (Euler angles per body part).
             writeAngle(out, a.getHeadPose());
             writeAngle(out, a.getBodyPose());
@@ -170,12 +174,12 @@ public final class EntitySerializer {
             writeAngle(out, a.getLeftLegPose());
             writeAngle(out, a.getRightLegPose());
             out.writeByte(3);
-            writeItemBytes(out, a.getItem(EquipmentSlot.HEAD));
-            writeItemBytes(out, a.getItem(EquipmentSlot.CHEST));
-            writeItemBytes(out, a.getItem(EquipmentSlot.LEGS));
-            writeItemBytes(out, a.getItem(EquipmentSlot.FEET));
-            writeItemBytes(out, a.getItem(EquipmentSlot.HAND));
-            writeItemBytes(out, a.getItem(EquipmentSlot.OFF_HAND));
+            writeItemBytes(out, a.getEquipment().getItem(EquipmentSlot.HEAD));
+            writeItemBytes(out, a.getEquipment().getItem(EquipmentSlot.CHEST));
+            writeItemBytes(out, a.getEquipment().getItem(EquipmentSlot.LEGS));
+            writeItemBytes(out, a.getEquipment().getItem(EquipmentSlot.FEET));
+            writeItemBytes(out, a.getEquipment().getItem(EquipmentSlot.HAND));
+            writeItemBytes(out, a.getEquipment().getItem(EquipmentSlot.OFF_HAND));
         }
 
         @Override public void read(@NotNull final DataInputStream in, @NotNull final Entity e) throws IOException {
@@ -190,9 +194,9 @@ public final class EntitySerializer {
             a.setGlowing(in.readBoolean());
             final String name = readNullableString(in);
             if (name != null && !name.isEmpty()) {
-                a.customName(com.dravorax.arenaregendx.util.ColorUtil.mini(name));
+                a.setCustomName(org.bukkit.ChatColor.translateAlternateColorCodes('&', name));
             } else {
-                a.customName(null);
+                a.setCustomName(null);
             }
             a.getEquipment().setItem(EquipmentSlot.HEAD, readItem(in));
             a.getEquipment().setItem(EquipmentSlot.CHEST, readItem(in));
@@ -262,7 +266,7 @@ public final class EntitySerializer {
         @Override public void write(@NotNull final DataOutputStream out, @NotNull final Entity e) throws IOException {
             final Painting p = (Painting) e;
             final Art art = p.getArt();
-            writeNullableString(out, art == null ? "" : Registry.ART.getKey(art).toString());
+            writeNullableString(out, art == null ? "" : art.getKey().toString());
         }
 
         @SuppressWarnings("deprecation")
@@ -368,8 +372,8 @@ public final class EntitySerializer {
         @Override public void write(@NotNull final DataOutputStream out, @NotNull final Entity e) throws IOException {
             final TextDisplay d = (TextDisplay) e;
             writeDisplay(out, d);
-            final var text = d.text();
-            writeNullableString(out, text == null ? "" : com.dravorax.arenaregendx.util.ColorUtil.legacy(text));
+            final var text = d.getText();
+            writeNullableString(out, text == null ? "" : text);
             writeNullableString(out, d.getAlignment() == null ? "" : d.getAlignment().name());
             out.writeInt(d.getLineWidth());
             out.writeBoolean(d.isSeeThrough());
@@ -384,7 +388,7 @@ public final class EntitySerializer {
             readDisplay(in, d);
             final String text = readNullableString(in);
             if (text != null && !text.isEmpty()) {
-                d.text(com.dravorax.arenaregendx.util.ColorUtil.mini(text));
+                d.setText(org.bukkit.ChatColor.translateAlternateColorCodes('&', text));
             }
             final String align = readNullableString(in);
             if (align != null && !align.isEmpty()) {
@@ -455,27 +459,13 @@ public final class EntitySerializer {
             out.writeBoolean(false);
             return;
         }
-        try {
-            final byte[] bytes = item.serializeAsBytes();
-            out.writeBoolean(true);
-            SnapshotSerializer.writeVarInt(out, bytes.length);
-            out.write(bytes);
-        } catch (final Throwable t) {
-            out.writeBoolean(false);
-        }
+        out.writeBoolean(true);
+        ItemCodec.write(out, item);
     }
 
     @Nullable
     private static ItemStack readItemBytes(@NotNull final DataInputStream in) throws IOException {
-        if (!in.readBoolean()) return null;
-        final int len = SnapshotSerializer.readVarInt(in);
-        final byte[] bytes = new byte[Math.max(0, len)];
-        in.readFully(bytes);
-        try {
-            return ItemStack.deserializeBytes(bytes);
-        } catch (final Throwable t) {
-            return null;
-        }
+        return in.readBoolean() ? ItemCodec.read(in) : null;
     }
 
     private static void writeAngle(@NotNull final DataOutputStream out, @NotNull final org.bukkit.util.EulerAngle a) throws IOException {

@@ -111,7 +111,7 @@ public final class RegenManager {
         final var p = configManager.performance();
         tpsMonitor.configure(p.maxBlockBudget, p.tpsFull, p.tpsThrottle, p.tpsCrawl, p.maxTickMillis);
         driver = scheduler.runGlobalRepeating(this::tick, 1L, 1L);
-        plugin.getSLF4JLogger().info("Restore driver started ({} blocks/tick, {}ms budget @ 20 TPS).",
+        ArenaRegenDXPlugin.LOG.info("Restore driver started ({} blocks/tick, {}ms budget @ 20 TPS).",
                 p.maxBlockBudget, p.maxTickMillis);
     }
 
@@ -155,7 +155,7 @@ public final class RegenManager {
         try {
             job.task.applyBatch(budget, nanoBudget, () -> batchInFlight = false);
         } catch (final Throwable t) {
-            plugin.getSLF4JLogger().error("Regen batch dispatch failed for job {}", job.id, t);
+            ArenaRegenDXPlugin.LOG.error("Regen batch dispatch failed for job {}", job.id, t);
             batchInFlight = false;
             job.task.markFailed(t);
             if (!job.future.isDone()) {
@@ -171,7 +171,7 @@ public final class RegenManager {
         try {
             job.feedback.update(job.task);
         } catch (final RuntimeException error) {
-            plugin.getSLF4JLogger().debug("Could not send regeneration progress", error);
+            ArenaRegenDXPlugin.LOG.debug("Could not send regeneration progress", error);
         }
     }
 
@@ -358,7 +358,7 @@ public final class RegenManager {
                 final ActiveJob job = new ActiveJob(UUID.randomUUID(), arena.name(), task, future, feedback, token, speedPercent);
                 allJobs.put(job.id, job);
                 queue.add(job);
-                plugin.getSLF4JLogger().info("Queued regen '{}' mode={} speed={}%", arena.name(), mode, speedPercent);
+                ArenaRegenDXPlugin.LOG.info("Queued regen '{}' mode={} speed={}%", arena.name(), mode, speedPercent);
             } catch (final Throwable t) {
                 starting.remove(key, token);
                 arena.setStatus(ArenaStatus.ERROR);
@@ -386,27 +386,27 @@ public final class RegenManager {
                     try {
                         arenaManager.saveArena(arena);
                     } catch (final RuntimeException error) {
-                        plugin.getSLF4JLogger().warn("Could not schedule arena metadata save", error);
+                        ArenaRegenDXPlugin.LOG.warn("Could not schedule arena metadata save", error);
                     }
                 }
             }
             if (job != null) allJobs.remove(job.id);
         }
         try {
-            feedback.finish(success);
+            final long duration = System.currentTimeMillis() - regenStart;
+            feedback.finish(success, t, duration);
             if (success && plugin.isEnabled()) {
                 playArenaSound(arena, configManager.sounds().regenComplete);
-                final long duration = System.currentTimeMillis() - regenStart;
                 final int applied = t.blocksApplied();
                 scheduler.runGlobal(() -> org.bukkit.Bukkit.getPluginManager().callEvent(
                         new com.dravorax.arenaregendx.api.events.ArenaRegenCompleteEvent(arena, applied, duration)));
             }
         } catch (final RuntimeException error) {
-            plugin.getSLF4JLogger().warn("Could not publish regeneration status for {}", arena.name(), error);
+            ArenaRegenDXPlugin.LOG.warn("Could not publish regeneration status for {}", arena.name(), error);
         } finally {
             if (job != null) {
                 if (t.isFailed()) {
-                    plugin.getSLF4JLogger().warn("Regen failed for {}", arena.name(), t.failure());
+                    ArenaRegenDXPlugin.LOG.warn("Regen failed for {}", arena.name(), t.failure());
                     job.future.completeExceptionally(java.util.Objects.requireNonNull(t.failure()));
                 } else if (success) {
                     job.future.complete(t);
@@ -426,7 +426,7 @@ public final class RegenManager {
             try {
                 player.playSound(player.getLocation(), sound, sounds.volume, sounds.pitch);
             } catch (final Throwable t) {
-                plugin.getSLF4JLogger().debug("playSound failed for {}", player.getName(), t);
+                ArenaRegenDXPlugin.LOG.debug("playSound failed for {}", player.getName(), t);
             }
         });
     }
@@ -520,7 +520,7 @@ public final class RegenManager {
         waiting.clear();
         queue.clear();
         current = null;
-        plugin.getSLF4JLogger().info("Regeneration queue shut down.");
+        ArenaRegenDXPlugin.LOG.info("Regeneration queue shut down.");
     }
 
     /**

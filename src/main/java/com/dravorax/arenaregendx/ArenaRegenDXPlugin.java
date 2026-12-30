@@ -52,6 +52,7 @@ import org.jetbrains.annotations.Nullable;
 public final class ArenaRegenDXPlugin extends JavaPlugin {
 
     // Singleton reference — held only for API access, never for business logic.
+    public static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger("ArenaRegenDX");
     private static ArenaRegenDXPlugin instance;
 
     // ---- Core subsystems (final after onEnable) ----
@@ -76,13 +77,13 @@ public final class ArenaRegenDXPlugin extends JavaPlugin {
         instance = this;
 
         // ---- Phase 1: Print the console banner (early, before any logic). ----
-        Banner.print(getSLF4JLogger());
+        Banner.print(LOG);
 
         // ---- Phase 2: Detect Folia vs Paper & wire the scheduler abstraction. ----
         final boolean folia = SchedulerProvider.isFolia();
-        getSLF4JLogger().info("Detected server runtime: {}", folia ? "Folia" : "Paper (or compatible)");
+        LOG.info("Detected server runtime: {}", folia ? "Folia" : "Paper (or compatible)");
         this.scheduler = SchedulerProvider.create(this, folia);
-        getSLF4JLogger().info("Scheduler adapter: {}", scheduler.implementationName());
+        LOG.info("Scheduler adapter: {}", scheduler.implementationName());
 
         // ---- Phase 3: TPS monitor (must be ready before regen engine). ----
         this.tpsMonitor = new TPSMonitor(this, scheduler);
@@ -138,19 +139,19 @@ public final class ArenaRegenDXPlugin extends JavaPlugin {
 
         // ---- Phase 14: Final banner line + timing. ----
         final long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
-        getSLF4JLogger().info("ArenaRegenDX v{} enabled in {} ms.",
+        LOG.info("ArenaRegenDX v{} enabled in {} ms.",
                 com.dravorax.arenaregendx.util.RegistryUtil.getPluginVersion(this), elapsedMs);
-        getSLF4JLogger().info("Block writer: {}  |  dirty tracking: {}",
+        LOG.info("Block writer: {}  |  dirty tracking: {}",
                 NmsAccess.status(), configManager.performance().dirtyTracking);
-        getSLF4JLogger().info("Scheduler: {}  |  Folia: {}",
+        LOG.info("Scheduler: {}  |  Folia: {}",
                 scheduler.implementationName(), folia);
-        getSLF4JLogger().info("Licensed to DravoraX. Restore engine ready.");
+        LOG.info("Licensed to DravoraX. Restore engine ready.");
     }
 
     @Override
     public void onDisable() {
         // Deterministic, ordered teardown — reverse of enable order.
-        getSLF4JLogger().info("ArenaRegenDX shutting down...");
+        LOG.info("ArenaRegenDX shutting down...");
 
         // 1. Stop accepting new regen tasks; finish/persist in-flight ones synchronously.
         if (regenManager != null) {
@@ -193,7 +194,7 @@ public final class ArenaRegenDXPlugin extends JavaPlugin {
         }
 
         instance = null;
-        getSLF4JLogger().info("ArenaRegenDX disabled. Goodbye!");
+        LOG.info("ArenaRegenDX disabled. Goodbye!");
     }
 
     /**
@@ -218,7 +219,7 @@ public final class ArenaRegenDXPlugin extends JavaPlugin {
             cmd = getCommand("sregen");
         }
         if (cmd == null) {
-            getSLF4JLogger().error("Command 'ardx' not found in plugin.yml — commands will not work!");
+            LOG.error("Command 'ardx' not found in plugin.yml — commands will not work!");
             return;
         }
         cmd.setExecutor(handler);

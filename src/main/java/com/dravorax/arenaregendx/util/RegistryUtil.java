@@ -67,7 +67,7 @@ public final class RegistryUtil {
      */
     @SuppressWarnings("deprecation")
     public static @NotNull String soundToString(@NotNull final Sound sound) {
-        return Registry.SOUNDS.getKey(sound).toString();
+        return sound.getKey().toString();
     }
 
     /**
@@ -77,6 +77,7 @@ public final class RegistryUtil {
      * @param name the effect name.
      * @return the PotionEffectType, or null.
      */
+    @SuppressWarnings("deprecation")
     public static @Nullable PotionEffectType potionEffectFromString(@Nullable final String name) {
         if (name == null || name.isEmpty()) {
             return null;
@@ -85,11 +86,11 @@ public final class RegistryUtil {
         if (lower.contains(":")) {
             final NamespacedKey key = NamespacedKey.fromString(lower);
             if (key != null) {
-                return Registry.POTION_EFFECT_TYPE.get(key);
+                return PotionEffectType.getByKey(key);
             }
         }
         final NamespacedKey key = NamespacedKey.minecraft(lower);
-        return Registry.POTION_EFFECT_TYPE.get(key);
+        return PotionEffectType.getByKey(key);
     }
 
     /**
@@ -99,20 +100,8 @@ public final class RegistryUtil {
         return effect.getKey().toString();
     }
 
-    /**
-     * Get the plugin version using the modern {@code getPluginMeta()} API
-     * (Paper 1.20+), with a fallback to the deprecated {@code getDescription()}.
-     *
-     * @param plugin the plugin.
-     * @return the version string.
-     */
     @SuppressWarnings("deprecation")
     public static @NotNull String getPluginVersion(@NotNull final org.bukkit.plugin.Plugin plugin) {
-        try {
-            return plugin.getPluginMeta().getVersion();
-        } catch (final NoSuchMethodError | NoClassDefFoundError e) {
-            // Pre-1.20 fallback.
-            return plugin.getDescription().getVersion();
-        }
+        return plugin.getDescription().getVersion();
     }
 }

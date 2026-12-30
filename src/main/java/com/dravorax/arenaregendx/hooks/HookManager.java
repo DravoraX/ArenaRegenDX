@@ -74,15 +74,15 @@ public final class HookManager {
      */
     private boolean tryHook(@NotNull final String pluginName, @NotNull final Runnable enabler) {
         if (Bukkit.getPluginManager().getPlugin(pluginName) == null) {
-            plugin.getSLF4JLogger().info("Hook skipped ({} not installed).", pluginName);
+            ArenaRegenDXPlugin.LOG.info("Hook skipped ({} not installed).", pluginName);
             return false;
         }
         try {
             enabler.run();
-            plugin.getSLF4JLogger().info("Hooked into {}.", pluginName);
+            ArenaRegenDXPlugin.LOG.info("Hooked into {}.", pluginName);
             return true;
         } catch (final Throwable t) {
-            plugin.getSLF4JLogger().warn("Failed to hook into {}", pluginName, t);
+            ArenaRegenDXPlugin.LOG.warn("Failed to hook into {}", pluginName, t);
             return false;
         }
     }

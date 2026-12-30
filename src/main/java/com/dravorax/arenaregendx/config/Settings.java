@@ -235,7 +235,7 @@ public final class Settings {
                     c.getInt("border-density", 8),
                     Math.max(1, c.getInt("refresh-interval-ticks", 10)),
                     c.getBoolean("animated-borders", true),
-                    c.getDouble("view-distance-blocks", 48.0)
+                    Math.clamp(c.getDouble("view-distance-blocks", 80.0), 8.0, 256.0)
             );
         }
     }

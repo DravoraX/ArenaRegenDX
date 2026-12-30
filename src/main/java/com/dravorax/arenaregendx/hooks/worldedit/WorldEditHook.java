@@ -33,7 +33,7 @@ public final class WorldEditHook {
 
     public static void enable(@NotNull final ArenaRegenDXPlugin plugin) {
         enabled = true;
-        plugin.getSLF4JLogger().info("WorldEdit hook ready. Incomplete wand boxes fall back to the WE selection.");
+        ArenaRegenDXPlugin.LOG.info("WorldEdit hook ready. Incomplete wand boxes fall back to the WE selection.");
     }
 
     public static boolean enabled() {

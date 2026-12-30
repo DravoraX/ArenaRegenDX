@@ -119,7 +119,7 @@ public final class FoliaSchedulerAdapter implements SchedulerAdapter {
                                   @NotNull final Runnable callback) {
         final Location location = new Location(world, (chunkX << 4) + 8, 64, (chunkZ << 4) + 8);
         world.getChunkAtAsync(chunkX, chunkZ, true).whenComplete((chunk, error) -> {
-            if (error != null) plugin.getSLF4JLogger().warn("Chunk load failed at {}", location, error);
+            if (error != null) com.dravorax.arenaregendx.ArenaRegenDXPlugin.LOG.warn("Chunk load failed at {}", location, error);
             runAtLocation(location, callback);
         });
     }
@@ -152,7 +152,7 @@ public final class FoliaSchedulerAdapter implements SchedulerAdapter {
             try {
                 work.run();
             } catch (final Throwable error) {
-                plugin.getSLF4JLogger().error("Unhandled exception in scheduled task", error);
+                com.dravorax.arenaregendx.ArenaRegenDXPlugin.LOG.error("Unhandled exception in scheduled task", error);
             }
         };
     }

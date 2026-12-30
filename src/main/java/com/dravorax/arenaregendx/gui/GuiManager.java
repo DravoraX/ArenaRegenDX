@@ -6,6 +6,7 @@
 package com.dravorax.arenaregendx.gui;
 
 import com.dravorax.arenaregendx.ArenaRegenDXPlugin;
+import com.dravorax.arenaregendx.scheduler.ServerAccess;
 import com.dravorax.arenaregendx.arena.Arena;
 import com.dravorax.arenaregendx.arena.ArenaManager;
 import com.dravorax.arenaregendx.config.ConfigManager;
@@ -163,7 +164,7 @@ public final class GuiManager implements Listener {
             return;
         }
         final int slot = event.getSlot();
-        player.getScheduler().run(plugin, ignored -> {
+        plugin.scheduler().runAtEntity(player, () -> {
             if (player.getOpenInventory().getTopInventory().getHolder() != holder) return;
             switch (holder.type()) {
                 case MAIN -> MainMenu.handleClick(this, player, slot);
@@ -173,7 +174,7 @@ public final class GuiManager implements Listener {
                 case ARENA_EDIT -> com.dravorax.arenaregendx.gui.menus.ArenaEditMenu.handleClick(this, player, slot, holder.arenaName());
                 case HELP -> HelpMenu.handleClick(this, player, slot);
             }
-        }, null);
+        });
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
@@ -235,7 +236,7 @@ public final class GuiManager implements Listener {
             final Player p = plugin.getServer().getPlayer(id);
             com.dravorax.arenaregendx.gui.menus.ArenaEditMenu.clearPending(id);
             // Bukkit rejects new scheduled tasks during disable.
-            if (p != null && org.bukkit.Bukkit.isOwnedByCurrentRegion(p)
+            if (p != null && ServerAccess.owns(p)
                     && p.getOpenInventory().getTopInventory().getHolder() instanceof GuiHolder) {
                 p.closeInventory();
             }

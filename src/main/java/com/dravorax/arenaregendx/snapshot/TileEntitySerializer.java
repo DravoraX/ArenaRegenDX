@@ -232,13 +232,13 @@ public final class TileEntitySerializer {
     @SuppressWarnings("deprecation")
     private static class InventoryHandler implements Handler {
         @Override public void write(@NotNull final DataOutputStream out, @NotNull final BlockState state) throws IOException {
-            // Custom name (if nameable) — use modern Component API.
+            // Custom name (if nameable).
             final boolean nameable = state instanceof Nameable;
             out.writeBoolean(nameable);
             if (nameable) {
                 final Nameable n = (Nameable) state;
-                final var nameComp = n.customName();
-                writeNullableString(out, nameComp == null ? "" : com.dravorax.arenaregendx.util.ColorUtil.legacy(nameComp));
+                final var nameComp = n.getCustomName();
+                writeNullableString(out, nameComp == null ? "" : nameComp);
             }
             // Lock (if lockable).
             final boolean lockable = state instanceof Lockable;
@@ -263,7 +263,7 @@ public final class TileEntitySerializer {
             if (in.readBoolean()) {
                 final String name = readNullableString(in);
                 if (state instanceof Nameable n) {
-                    n.customName(name == null || name.isEmpty() ? null : com.dravorax.arenaregendx.util.ColorUtil.mini(name));
+                    n.setCustomName(name == null || name.isEmpty() ? null : org.bukkit.ChatColor.translateAlternateColorCodes('&', name));
                 }
             }
             if (in.readBoolean()) {
@@ -486,7 +486,7 @@ public final class TileEntitySerializer {
             final Skull s = (Skull) state;
             final String name = readNullableString(in);
             if (!name.isEmpty()) {
-                try { s.setOwningPlayer(Bukkit.getOfflinePlayer(name)); } catch (final Exception ignored) {}
+                try { s.setOwnerProfile(Bukkit.createPlayerProfile(name)); } catch (final Exception ignored) {}
             }
         }
     }
@@ -494,7 +494,7 @@ public final class TileEntitySerializer {
     private record OfflineProfile(String name) {
         static @Nullable OfflineProfile from(@NotNull final Skull s) {
             try {
-                final var p = s.getPlayerProfile();
+                final var p = s.getOwnerProfile();
                 if (p != null && p.getName() != null) {
                     return new OfflineProfile(p.getName());
                 }
@@ -568,13 +568,13 @@ public final class TileEntitySerializer {
     private static final class NameableHandler implements Handler {
         @Override public void write(@NotNull final DataOutputStream out, @NotNull final BlockState state) throws IOException {
             final Nameable n = (Nameable) state;
-            final var nameComp = n.customName();
-            writeNullableString(out, nameComp == null ? "" : com.dravorax.arenaregendx.util.ColorUtil.legacy(nameComp));
+            final var nameComp = n.getCustomName();
+            writeNullableString(out, nameComp == null ? "" : nameComp);
         }
         @Override public void read(@NotNull final DataInputStream in, @NotNull final BlockState state) throws IOException {
             final Nameable n = (Nameable) state;
             final String name = readNullableString(in);
-            n.customName(name == null || name.isEmpty() ? null : com.dravorax.arenaregendx.util.ColorUtil.mini(name));
+            n.setCustomName(name == null || name.isEmpty() ? null : org.bukkit.ChatColor.translateAlternateColorCodes('&', name));
         }
     }
 
@@ -588,24 +588,8 @@ public final class TileEntitySerializer {
             return;
         }
         out.writeBoolean(true);
-        try {
-            final byte[] bytes = item.serializeAsBytes();
-            out.writeByte(2);
-            SnapshotSerializer.writeVarInt(out, bytes.length);
-            out.write(bytes);
-            return;
-        } catch (final Throwable ignored) {
-            // Pre-Paper or stripped API — fall through to map serialisation.
-        }
-        out.writeByte(1);
-        writeNullableString(out, item.getType().name());
-        out.writeInt(item.getAmount());
-        final Map<String, Object> data = item.serialize();
-        SnapshotSerializer.writeVarInt(out, data.size());
-        for (final var e : data.entrySet()) {
-            writeNullableString(out, e.getKey());
-            writeObject(out, e.getValue());
-        }
+        out.writeByte(2);
+        ItemCodec.write(out, item);
     }
 
     @Nullable
@@ -614,16 +598,7 @@ public final class TileEntitySerializer {
             return null;
         }
         final int formatOrLen = in.readUnsignedByte();
-        if (formatOrLen == 2) {
-            final int len = SnapshotSerializer.readVarInt(in);
-            final byte[] bytes = new byte[len];
-            in.readFully(bytes);
-            try {
-                return ItemStack.deserializeBytes(bytes);
-            } catch (final Throwable t) {
-                return null;
-            }
-        }
+        if (formatOrLen == 2) return ItemCodec.read(in);
         if (formatOrLen == 1) {
             return readLegacyMapItem(in, true);
         }
@@ -689,37 +664,6 @@ public final class TileEntitySerializer {
                 catch (final Exception ignored) {}
             }
             return null;
-        }
-    }
-
-    private static void writeObject(@NotNull final DataOutputStream out, @Nullable final Object v) throws IOException {
-        if (v == null) {
-            out.writeByte(0);
-        } else if (v instanceof Number n) {
-            out.writeByte(1);
-            writeNullableString(out, v.getClass().getName());
-            out.writeUTF(n.toString());
-        } else if (v instanceof Boolean b) {
-            out.writeByte(2);
-            out.writeBoolean(b);
-        } else if (v instanceof String s) {
-            out.writeByte(3);
-            writeNullableString(out, s);
-        } else if (v instanceof java.util.List<?> list) {
-            out.writeByte(4);
-            SnapshotSerializer.writeVarInt(out, list.size());
-            for (final Object o : list) {
-                writeObject(out, o);
-            }
-        } else if (v instanceof java.util.Map<?, ?> map) {
-            out.writeByte(5);
-            SnapshotSerializer.writeVarInt(out, map.size());
-            for (final var e : map.entrySet()) {
-                writeObject(out, e.getKey());
-                writeObject(out, e.getValue());
-            }
-        } else {
-            out.writeByte(0); // unsupported → null
         }
     }
 

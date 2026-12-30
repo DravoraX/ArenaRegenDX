@@ -110,7 +110,7 @@ public final class SnapshotManager {
                 //noinspection ResultOfMethodCallIgnored
                 dir.mkdirs();
             }
-            plugin.getSLF4JLogger().info("Snapshot storage ready at {}", dir.getAbsolutePath());
+            ArenaRegenDXPlugin.LOG.info("Snapshot storage ready at {}", dir.getAbsolutePath());
         });
     }
 
@@ -319,7 +319,7 @@ public final class SnapshotManager {
                             f.length(), h.compressed()
                     ));
                 } catch (final Exception e) {
-                    plugin.getSLF4JLogger().warn("Skipping corrupt snapshot file: {}", f.getName(), e);
+                    ArenaRegenDXPlugin.LOG.warn("Skipping corrupt snapshot file: {}", f.getName(), e);
                 }
             }
             list.sort((a, b) -> Long.compare(b.createdAt(), a.createdAt()));
@@ -364,7 +364,7 @@ public final class SnapshotManager {
                 try {
                     Files.deleteIfExists(dir.toPath());
                 } catch (final java.nio.file.DirectoryNotEmptyException kept) {
-                    plugin.getSLF4JLogger().warn("Preserved unrelated files in {}", dir);
+                    ArenaRegenDXPlugin.LOG.warn("Preserved unrelated files in {}", dir);
                 }
             } catch (final IOException e) {
                 throw new java.io.UncheckedIOException("Could not delete arena snapshots", e);
@@ -390,11 +390,11 @@ public final class SnapshotManager {
         compressionPool.shutdown();
         try {
             if (!compressionPool.awaitTermination(5, TimeUnit.SECONDS)) {
-                plugin.getSLF4JLogger().warn("Snapshot compression did not drain before shutdown");
+                ArenaRegenDXPlugin.LOG.warn("Snapshot compression did not drain before shutdown");
             }
             diskWriter.shutdown();
             if (!diskWriter.awaitTermination(10, TimeUnit.SECONDS)) {
-                plugin.getSLF4JLogger().warn("Snapshot writes are still draining during shutdown");
+                ArenaRegenDXPlugin.LOG.warn("Snapshot writes are still draining during shutdown");
             }
         } catch (final InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -464,7 +464,7 @@ public final class SnapshotManager {
             Files.move(from, to, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
             return true;
         } catch (final IOException | IllegalArgumentException error) {
-            plugin.getSLF4JLogger().error("Snapshot directory rename failed {} to {}", oldName, newName, error);
+            ArenaRegenDXPlugin.LOG.error("Snapshot directory rename failed {} to {}", oldName, newName, error);
             return false;
         }
     }
@@ -528,12 +528,12 @@ public final class SnapshotManager {
                         continue;
                     }
                     if (!f.delete()) {
-                        plugin.getSLF4JLogger().warn("Could not delete old snapshot {}", f.getName());
+                        ArenaRegenDXPlugin.LOG.warn("Could not delete old snapshot {}", f.getName());
                     }
                     evictSnapshot(cacheKey(arenaName, id));
                 }
             } catch (final Exception e) {
-                plugin.getSLF4JLogger().warn("Snapshot prune failed for {}", arenaName, e);
+                ArenaRegenDXPlugin.LOG.warn("Snapshot prune failed for {}", arenaName, e);
             }
         });
     }

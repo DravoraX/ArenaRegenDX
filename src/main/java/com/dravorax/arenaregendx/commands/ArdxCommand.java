@@ -22,7 +22,6 @@ import com.dravorax.arenaregendx.regen.RegenMode;
 import com.dravorax.arenaregendx.regen.RegenSpeed;
 import com.dravorax.arenaregendx.snapshot.SnapshotManager;
 import com.dravorax.arenaregendx.util.ColorUtil;
-import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
@@ -120,7 +119,7 @@ public final class ArdxCommand implements TabExecutor {
             return true;
         }
         if (args.length < 2) {
-            msg(sender, "<red>Usage: <gold>/ardx create <name> [autoResetSeconds] [async:true/false]");
+            msg(sender, "<red>Usage: <gold>/ardx create <name> [autoResetSeconds] [instant|layer_by_layer]");
             return true;
         }
         final String name = ColorUtil.sanitizeName(args[1]);
@@ -147,11 +146,13 @@ public final class ArdxCommand implements TabExecutor {
                 return true;
             }
         }
-        boolean asyncRegen = true;
-        if (args.length >= 4) {
-            final String asyncStr = args[3].toLowerCase(Locale.ROOT);
-            if (asyncStr.startsWith("off") || asyncStr.equals("false") || asyncStr.equals("0")) {
-                asyncRegen = false;
+        final boolean asyncRegen;
+        switch (args.length >= 4 ? args[3].toLowerCase(Locale.ROOT) : "instant") {
+            case "layer_by_layer", "on", "true", "1" -> asyncRegen = true;
+            case "instant", "off", "false", "0" -> asyncRegen = false;
+            default -> {
+                msg(sender, "<red>Use instant or layer_by_layer for automatic resets.");
+                return true;
             }
         }
         final World world = min.getWorld();
@@ -171,7 +172,7 @@ public final class ArdxCommand implements TabExecutor {
                 msg(sender, "<dark_gray>» Protect spawn with <gold>/ardx exclude add " + name + " spawn");
             }).exceptionally(t -> {
                 msg(sender, "<red>Auto-save failed: <yellow>" + t.getMessage());
-                plugin.getSLF4JLogger().error("Auto-save failed for {}", name, t);
+                ArenaRegenDXPlugin.LOG.error("Auto-save failed for {}", name, t);
                 return null;
             });
         } catch (final IllegalArgumentException e) {
@@ -373,9 +374,18 @@ public final class ArdxCommand implements TabExecutor {
         }
         final Arena arena = requireArena(sender, args[1]);
         if (arena == null) return true;
+        if (!configManager.particles().enabled) {
+            msg(sender, "<red>Region dust is disabled. Enable it in /ardx gui or particles.yml.");
+            return true;
+        }
+        if (!player.getWorld().getName().equals(arena.worldName())) {
+            msg(sender, "<red>Travel to " + arena.worldName() + " to preview this arena.");
+            return true;
+        }
         plugin.selectionVisualizer().showArenaPreview(player, arena);
         msg(sender, "<dark_gray>» Showing <yellow>" + arena.name()
-                + " <gray>for 30s. Gold = regen, red = protected.");
+                + " <gray>for 45s. Gold = regen, red = protected. Move within "
+                + (int) configManager.particles().viewDistanceBlocks + " blocks of a border.");
         return true;
     }
 
@@ -491,7 +501,7 @@ public final class ArdxCommand implements TabExecutor {
                     + (System.currentTimeMillis() - start) + "ms<dark_gray>).");
         }).exceptionally(t -> {
             msg(sender, "<red>Save failed: <yellow>" + t.getMessage());
-            plugin.getSLF4JLogger().error("Snapshot save failed for {}", arena.name(), t);
+            ArenaRegenDXPlugin.LOG.error("Snapshot save failed for {}", arena.name(), t);
             return null;
         });
         return true;
@@ -550,7 +560,7 @@ public final class ArdxCommand implements TabExecutor {
         } else {
             mode = RegenMode.INSTANT;
         }
-        final boolean safe = !sender.hasPermission("arenaregendx.bypass");
+        final boolean safe = configManager.general().safeModeDefault && !sender.hasPermission("arenaregendx.bypass");
         final long selectedId;
         try {
             selectedId = args.length >= 4 ? Long.parseLong(args[3]) : 0L;
@@ -661,13 +671,15 @@ public final class ArdxCommand implements TabExecutor {
                 + "<dark_gray>, 15m <gold>" + String.format("%.2f", tps.tps15m()) + "<dark_gray>)");
         msg(sender, "<dark_gray>• <yellow>Tick: <gold>" + String.format("%.2f", tps.averageTickTimeMs())
                 + "ms <dark_gray>| budget <gold>" + tps.adaptiveBlockBudget()
-                + " <dark_gray>blocks / <gold>" + String.format("%.2f", tps.adaptiveNanosBudget() / 1_000_000.0) + "ms");
+                + " <dark_gray>checks / <gold>" + String.format("%.2f", tps.adaptiveNanosBudget() / 1_000_000.0) + "ms");
         msg(sender, "<dark_gray>• <yellow>Regen speed: <gold>"
                 + RegenSpeed.label(configManager.performance().regenSpeedPercent)
                 + " <dark_gray>(effective budget <gold>"
                 + Math.max(64, (int) (tps.adaptiveBlockBudget()
                 * (configManager.performance().regenSpeedPercent / 100.0)))
                 + "<dark_gray>)");
+        msg(sender, "<dark_gray>• <yellow>Skip matching blocks: <gold>" + configManager.performance().deltaSkip
+                + " <dark_gray>| skip matching tiles <gold>" + configManager.performance().skipUnchangedTiles);
         msg(sender, "<dark_gray>• <yellow>Memory: <gold>" + used + "MB <dark_gray>/ <gold>" + max + "MB");
         msg(sender, "<dark_gray>• <yellow>Writer: <gold>" + com.dravorax.arenaregendx.nms.NmsAccess.status()
                 + " <dark_gray>| dirty <gold>" + plugin.changeTracker().enabled());
@@ -746,7 +758,7 @@ public final class ArdxCommand implements TabExecutor {
             return List.of("spawn", "lobby", "safe");
         }
         if (args.length == 4 && args[0].equalsIgnoreCase("create")) {
-            return List.of("on", "off");
+            return filter(args[3], List.of("instant", "layer_by_layer"));
         }
         if (args.length == 5 && args[0].equalsIgnoreCase("exclude")
                 && (args[1].equalsIgnoreCase("sphere") || args[1].equalsIgnoreCase("cylinder"))) {
@@ -757,7 +769,7 @@ public final class ArdxCommand implements TabExecutor {
 
     private void sendHelp(@NotNull final CommandSender sender, @NotNull final String label) {
         msg(sender, "");
-        msg(sender, "<gold>ArenaRegenDX <gray>v" + plugin.getPluginMeta().getVersion() + "  <dark_gray>by <yellow>DravoraX");
+        msg(sender, "<gold>ArenaRegenDX <gray>v" + com.dravorax.arenaregendx.util.RegistryUtil.getPluginVersion(plugin) + "  <dark_gray>by <yellow>DravoraX");
         msg(sender, "<dark_gray>────────────────────────────────────");
         msg(sender, "<gold>/" + label + " wand <gray>selection wand (dust outline)");
         msg(sender, "<gold>/" + label + " create <name> <gray>arena from selection + snapshot");
@@ -840,6 +852,4 @@ public final class ArdxCommand implements TabExecutor {
         return out;
     }
 
-    @SuppressWarnings("unused")
-    private static final Class<Component> GUARD = Component.class;
 }

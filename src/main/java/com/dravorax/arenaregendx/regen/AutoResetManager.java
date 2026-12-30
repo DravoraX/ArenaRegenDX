@@ -10,7 +10,6 @@ import com.dravorax.arenaregendx.arena.Arena;
 import com.dravorax.arenaregendx.arena.ArenaManager;
 import com.dravorax.arenaregendx.scheduler.SchedulerAdapter;
 import com.dravorax.arenaregendx.util.ColorUtil;
-import net.kyori.adventure.text.Component;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.concurrent.ConcurrentHashMap;
@@ -76,7 +75,7 @@ public final class AutoResetManager {
         if (driver != null) return;
         // Global region — broadcasts touch players and must not run on async.
         driver = scheduler.runGlobalRepeating(this::tick, 20L, 20L);
-        plugin.getSLF4JLogger().info("Auto-reset timer driver started.");
+        ArenaRegenDXPlugin.LOG.info("Auto-reset timer driver started.");
     }
 
     /**
@@ -114,7 +113,7 @@ public final class AutoResetManager {
         if (arena.autoResetInterval() > 0 && arena.latestSnapshotId() > 0
                 && arenaManager.getArena(arena.name()) == arena) {
             countdowns.put(arena.name(), newCountdown(arena));
-            plugin.getSLF4JLogger().info("Auto-reset timer started for '{}' ({} sec).",
+            ArenaRegenDXPlugin.LOG.info("Auto-reset timer started for '{}' ({} sec).",
                     arena.name(), arena.autoResetInterval());
         }
     }
@@ -152,10 +151,10 @@ public final class AutoResetManager {
         if (arena == null) return;
         final String timeStr = formatTime(seconds);
         if (plugin.configManager().performance().actionBarProgress) {
-            final Component msg = ColorUtil.mini("<gold>" + arenaName + " <dark_gray> · <white>Reset in " + timeStr);
-            arenaManager.forEachPlayerInArena(arena, player -> player.sendActionBar(msg));
+            final String msg = ColorUtil.mini("<gold>" + arenaName + " <dark_gray> · <white>Reset in " + timeStr);
+            arenaManager.forEachPlayerInArena(arena, player -> ColorUtil.actionBar(player, msg));
         }
-        plugin.getSLF4JLogger().info("[AutoReset] {} will reset in {}.", arenaName, timeStr);
+        ArenaRegenDXPlugin.LOG.info("[AutoReset] {} will reset in {}.", arenaName, timeStr);
     }
 
     /**
@@ -169,7 +168,7 @@ public final class AutoResetManager {
             countdowns.remove(arenaName, timer);
             return;
         }
-        plugin.getSLF4JLogger().info("[AutoReset] Triggering regeneration for '{}'.", arenaName);
+        ArenaRegenDXPlugin.LOG.info("[AutoReset] Triggering regeneration for '{}'.", arenaName);
         // Trigger regen (will teleport players to spawn first).
         final RegenMode mode = arena.asyncRegen()
                 ? RegenMode.LAYER_BY_LAYER
@@ -177,7 +176,7 @@ public final class AutoResetManager {
         regenManager.regen(arenaName, mode, true)
                 .whenComplete((task, err) -> {
                     if (err != null) {
-                        plugin.getSLF4JLogger().warn("[AutoReset] Regen failed for '{}': {}",
+                        ArenaRegenDXPlugin.LOG.warn("[AutoReset] Regen failed for '{}': {}",
                                 arenaName, err.getMessage());
                     }
                     if (arena.autoResetInterval() > 0 && arenaManager.getArena(arenaName) == arena) {

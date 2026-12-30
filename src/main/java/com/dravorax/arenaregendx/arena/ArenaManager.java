@@ -84,7 +84,7 @@ public final class ArenaManager {
         }
         final ConfigurationSection root = cfg.getConfigurationSection("arenas");
         if (root == null) {
-            plugin.getSLF4JLogger().info("No arenas defined yet.");
+            ArenaRegenDXPlugin.LOG.info("No arenas defined yet.");
             return;
         }
         int count = 0;
@@ -114,7 +114,7 @@ public final class ArenaManager {
                         a.getLong("snapshot-count", 0),
                         status,
                         a.getInt("auto-reset", 0),
-                        a.getBoolean("async-regen", true),
+                        "LAYER_BY_LAYER".equalsIgnoreCase(a.getString("auto-regen-mode", "INSTANT")),
                         a.getBoolean("spawn.set", false),
                         a.getDouble("spawn.x", 0), a.getDouble("spawn.y", 64), a.getDouble("spawn.z", 0),
                         (float) a.getDouble("spawn.yaw", 0), (float) a.getDouble("spawn.pitch", 0)
@@ -125,15 +125,15 @@ public final class ArenaManager {
                 index.update(arena, true);
                 count++;
             } catch (final Exception e) {
-                plugin.getSLF4JLogger().warn("Skipping malformed arena entry: {}", name, e);
+                ArenaRegenDXPlugin.LOG.warn("Skipping malformed arena entry: {}", name, e);
             }
         }
-        plugin.getSLF4JLogger().info("Loaded {} arena(s) from arenas.yml.", count);
+        ArenaRegenDXPlugin.LOG.info("Loaded {} arena(s) from arenas.yml.", count);
         // Countdowns must start only after arenas are in memory.
         try {
             plugin.autoResetManager().initializeAll();
         } catch (final Throwable t) {
-            plugin.getSLF4JLogger().warn("Auto-reset initializeAll failed after arena load", t);
+            ArenaRegenDXPlugin.LOG.warn("Auto-reset initializeAll failed after arena load", t);
         }
     }
 
@@ -145,7 +145,7 @@ public final class ArenaManager {
      * @param pos1  corner 1.
      * @param pos2  corner 2.
      * @param autoResetInterval auto-reset interval in seconds (0 = disabled).
-     * @param asyncRegen whether to use async regen.
+     * @param asyncRegen whether to animate automatic resets layer by layer.
      * @return the created arena.
      * @throws IllegalArgumentException if the name is taken or invalid.
      */
@@ -273,7 +273,7 @@ public final class ArenaManager {
             if (snapshotManager.renameSnapshotDirectory(sanitized, oldName)) {
                 arenas.remove(sanitized, renamed);
             } else {
-                plugin.getSLF4JLogger().error("Arena rename could not be rolled back. Snapshots are under {}", sanitized);
+                ArenaRegenDXPlugin.LOG.error("Arena rename could not be rolled back. Snapshots are under {}", sanitized);
             }
             throw new java.io.UncheckedIOException("Could not persist arena rename", error);
         }
@@ -284,7 +284,7 @@ public final class ArenaManager {
             try {
                 plugin.autoResetManager().startCountdown(renamed);
             } catch (final Throwable t) {
-                plugin.getSLF4JLogger().debug("startCountdown after rename failed", t);
+                ArenaRegenDXPlugin.LOG.debug("startCountdown after rename failed", t);
             }
         }
         return true;
@@ -324,7 +324,7 @@ public final class ArenaManager {
         clearArenaRuntime(key);
         snapshotManager.deleteAllSnapshots(key).whenComplete((result, error) -> {
             if (error == null) deleting.remove(key);
-            else plugin.getSLF4JLogger().error("Snapshot cleanup failed for deleted arena {}", key, error);
+            else ArenaRegenDXPlugin.LOG.error("Snapshot cleanup failed for deleted arena {}", key, error);
         });
         return true;
     }
@@ -412,7 +412,7 @@ public final class ArenaManager {
                     scheduler.runGlobal(() -> Bukkit.getPluginManager().callEvent(
                             new com.dravorax.arenaregendx.api.events.SnapshotSavedEvent(metadata)));
                 } catch (final RuntimeException error) {
-                    plugin.getSLF4JLogger().warn("Could not dispatch SnapshotSavedEvent", error);
+                    ArenaRegenDXPlugin.LOG.warn("Could not dispatch SnapshotSavedEvent", error);
                 }
             }
             return metadata;
@@ -496,7 +496,8 @@ public final class ArenaManager {
         cfg.set(base + ".snapshot-count", arena.snapshotCount());
         cfg.set(base + ".status", arena.status().name());
         cfg.set(base + ".auto-reset", arena.autoResetInterval());
-        cfg.set(base + ".async-regen", arena.asyncRegen());
+        cfg.set(base + ".async-regen", null);
+        cfg.set(base + ".auto-regen-mode", arena.asyncRegen() ? "LAYER_BY_LAYER" : "INSTANT");
         cfg.set(base + ".regen-speed-percent", arena.regenSpeedPercent());
         cfg.set(base + ".spawn.set", arena.hasSpawn());
         cfg.set(base + ".spawn.x", arena.spawnX());
@@ -527,7 +528,7 @@ public final class ArenaManager {
                     result.add(p);
                 }
             } catch (final Throwable t) {
-                plugin.getSLF4JLogger().debug("playersInArena skip {}", p.getName(), t);
+                ArenaRegenDXPlugin.LOG.debug("playersInArena skip {}", p.getName(), t);
             }
         }
         return result;
@@ -557,7 +558,7 @@ public final class ArenaManager {
                         action.accept(p);
                     }
                 } catch (final Throwable t) {
-                    plugin.getSLF4JLogger().debug("forEachPlayerInArena failed for {}", p.getName(), t);
+                    ArenaRegenDXPlugin.LOG.debug("forEachPlayerInArena failed for {}", p.getName(), t);
                 }
             });
         }
@@ -586,7 +587,7 @@ public final class ArenaManager {
         synchronized (arenaIoLock) {
             final FileConfiguration cfg = configManager.config("arenas.yml");
             if (cfg == null) {
-                plugin.getSLF4JLogger().warn("arenas.yml unavailable during shutdown persist");
+                ArenaRegenDXPlugin.LOG.warn("arenas.yml unavailable during shutdown persist");
                 return;
             }
             for (final Arena arena : arenas.values()) {
@@ -598,7 +599,7 @@ public final class ArenaManager {
             }
             configManager.saveArenas(cfg);
         }
-        plugin.getSLF4JLogger().info("Arena metadata persisted ({} arenas).", arenas.size());
+        ArenaRegenDXPlugin.LOG.info("Arena metadata persisted ({} arenas).", arenas.size());
     }
 
     private static void loadExclusions(@NotNull final Arena arena, @NotNull final ConfigurationSection section) {

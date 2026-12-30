@@ -37,7 +37,7 @@ public final class WorldGuardHook {
     public static void enable(@NotNull final ArenaRegenDXPlugin plugin,
                               @NotNull final ArenaManager arenaManager) {
         enabled = true;
-        plugin.getSLF4JLogger().info("WorldGuard detected. ArenaRegenDX does not automatically create protected regions.");
+        ArenaRegenDXPlugin.LOG.info("WorldGuard detected. ArenaRegenDX does not automatically create protected regions.");
     }
 
     /**

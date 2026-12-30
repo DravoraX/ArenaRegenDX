@@ -7,6 +7,7 @@
 package com.dravorax.arenaregendx.snapshot;
 
 import com.dravorax.arenaregendx.ArenaRegenDXPlugin;
+import com.dravorax.arenaregendx.scheduler.ServerAccess;
 import com.dravorax.arenaregendx.config.Settings;
 import com.dravorax.arenaregendx.scheduler.SchedulerAdapter;
 import com.dravorax.arenaregendx.scheduler.TaskHandle;
@@ -106,7 +107,7 @@ public final class RegionScanner {
         final AtomicInteger cursor = new AtomicInteger();
         final AtomicInteger pending = new AtomicInteger();
         final Settings.PerformanceSettings performance = perfSupplier.get();
-        final int batchSize = Math.clamp(performance.chunkBatchSize, 1, 32);
+        final int batchSize = ServerAccess.PAPER ? Math.clamp(performance.chunkBatchSize, 1, 32) : 1;
         // Reuse only a window of offsets, even for arenas spanning thousands of chunks.
         final int[] offsets = new int[batchSize];
         final long createdAt = System.currentTimeMillis();
@@ -164,7 +165,7 @@ public final class RegionScanner {
                         }
                     };
                     try {
-                        world.getChunkAtAsync(cx, cz, true).whenComplete((chunk, loadError) -> {
+                        ServerAccess.load(world, cx, cz).whenComplete((chunk, loadError) -> {
                             if (loadError != null || chunk == null) {
                                 settle.accept(loadError != null ? loadError : new IllegalStateException("Chunk not loaded"));
                                 return;
@@ -265,7 +266,7 @@ public final class RegionScanner {
         try {
             chunk = world.getChunkAt(chunkX, chunkZ);
         } catch (final Throwable t) {
-            plugin.getSLF4JLogger().warn("Could not load chunk {},{}", chunkX, chunkZ, t);
+            ArenaRegenDXPlugin.LOG.warn("Could not load chunk {},{}", chunkX, chunkZ, t);
             throw new IllegalStateException("Chunk load failed at " + chunkX + "," + chunkZ, t);
         }
 

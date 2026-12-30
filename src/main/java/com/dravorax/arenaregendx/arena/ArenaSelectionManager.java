@@ -110,5 +110,6 @@ public final class ArenaSelectionManager implements Listener {
     @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(@NotNull final PlayerQuitEvent event) {
         clear(event.getPlayer());
+        visualizer.hidePreview(event.getPlayer());
     }
 }

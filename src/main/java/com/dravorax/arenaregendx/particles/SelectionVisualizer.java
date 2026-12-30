@@ -21,6 +21,7 @@ import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.HashSet;
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -97,7 +98,7 @@ public final class SelectionVisualizer {
                 previews.remove(uuid);
                 continue;
             }
-            player.getScheduler().run(plugin, ignored -> draw(player, uuid, settings, frame, now), null);
+            scheduler.runAtEntity(player, () -> draw(player, uuid, settings, frame, now));
         }
     }
 
@@ -116,27 +117,22 @@ public final class SelectionVisualizer {
                             max.getBlockX() + 1, max.getBlockY() + 1, max.getBlockZ() + 1, false, base);
                 }
             }
-            // Keep the preview's protected outlines visible even while selecting another zone.
-            preview(view, uuid, now, false);
-        } else {
-            preview(view, uuid, now, true);
         }
+        preview(view, uuid, now);
     }
 
-    private void preview(final View view, final UUID uuid, final long now, final boolean bounds) {
+    private void preview(final View view, final UUID uuid, final long now) {
         final Preview preview = previews.get(uuid);
         if (preview == null) return;
-        if (now >= preview.until()) {
+        if (now >= preview.until() || plugin.arenaManager().getArena(preview.arena().name()) != preview.arena()) {
             previews.remove(uuid, preview);
             return;
         }
         final Arena arena = preview.arena();
         if (!view.player.getWorld().getName().equals(arena.worldName())) return;
-        if (bounds) {
-            box(view, arena.originX(), arena.originY(), arena.originZ(),
-                    arena.originX() + arena.sizeX(), arena.originY() + arena.sizeY(), arena.originZ() + arena.sizeZ(),
-                    false, new Budget(BASE_LIMIT));
-        }
+        box(view, arena.originX(), arena.originY(), arena.originZ(),
+                arena.originX() + arena.sizeX(), arena.originY() + arena.sizeY(), arena.originZ() + arena.sizeZ(),
+                false, new Budget(BASE_LIMIT));
         final Budget protectedBudget = new Budget(PROTECTED_LIMIT);
         for (final ExclusionZone zone : arena.exclusions()) {
             if (protectedBudget.empty()) break;
@@ -174,29 +170,61 @@ public final class SelectionVisualizer {
                             final double x1, final double y1, final double z1, final boolean dashed,
                             final Budget budget) {
         final double step = Math.max(0.44, Math.min(1.6, 12.0 / Math.max(6, view.density)));
-        for (final double y : new double[]{y0, y1}) {
-            view.line(x0, y, z0, x1, y, z0, step, dashed, budget);
-            view.line(x0, y, z1, x1, y, z1, step, dashed, budget);
-            view.line(x0, y, z0, x0, y, z1, step, dashed, budget);
-            view.line(x1, y, z0, x1, y, z1, step, dashed, budget);
+        // A viewer beside a tall wall can be far from every edge. Draw the actual
+        // perimeter at their height as well as the top, bottom and vertical edges.
+        final double waist = view.eye.getY() - 0.8;
+        final double[] levels = waist > y0 + 1 && waist < y1 - 1
+                ? new double[]{waist, y0, y1} : new double[]{y0, y1};
+        final var edges = new ArrayList<Edge>(16);
+        for (final double y : levels) {
+            view.clip(edges, x0, y, z0, x1, y, z0);
+            view.clip(edges, x0, y, z1, x1, y, z1);
+            view.clip(edges, x0, y, z0, x0, y, z1);
+            view.clip(edges, x1, y, z0, x1, y, z1);
         }
         for (final double x : new double[]{x0, x1}) {
             for (final double z : new double[]{z0, z1}) {
-                view.line(x, y0, z, x, y1, z, step, dashed, budget);
+                view.clip(edges, x, y0, z, x, y1, z);
+            }
+        }
+        drawEdges(view, edges, step, dashed, budget);
+    }
+
+    private static void drawEdges(final View view, final ArrayList<Edge> edges, final double step,
+                                  final boolean dashed, final Budget budget) {
+        if (edges.isEmpty() || budget.empty()) return;
+        double total = 0;
+        for (final Edge edge : edges) total += edge.length;
+        // Spread points over all visible edges instead of exhausting the budget on the first one.
+        final double spacing = Math.max(step, total / Math.max(1, budget.left - edges.size() * 2));
+        for (final Edge edge : edges) {
+            final int steps = Math.max(1, (int) Math.ceil(edge.length / spacing));
+            for (int i = 0; i <= steps && !budget.empty(); i++) {
+                if (dashed && i % 7 >= 4) continue;
+                final Particle.DustOptions color = dashed ? PROTECTED
+                        : view.frame >= 0 && ((i + view.frame) & 31) < 3 ? HIGHLIGHT : ARENA;
+                final double t = edge.length * i / steps;
+                view.point(color, edge.x + edge.dx * t, edge.y + edge.dy * t, edge.z + edge.dz * t, budget);
             }
         }
     }
 
+    private record Edge(double x, double y, double z, double dx, double dy, double dz, double length) {}
+
     private static void cylinder(final View view, final ExclusionZone zone, final Budget budget) {
         final double bottom = zone.minY(), top = (double) zone.maxY() + 1;
+        final var edges = new ArrayList<Edge>(4);
+        final double waist = view.eye.getY() - 0.8;
+        if (waist > bottom + 1 && waist < top - 1) ring(view, zone.cx(), waist, zone.cz(), zone.radius(), 0, budget);
         ring(view, zone.cx(), bottom, zone.cz(), zone.radius(), 0, budget);
         ring(view, zone.cx(), top, zone.cz(), zone.radius(), 0, budget);
         for (int i = 0; i < 4; i++) {
             final double angle = i * Math.PI / 2;
             final double x = zone.cx() + Math.cos(angle) * zone.radius();
             final double z = zone.cz() + Math.sin(angle) * zone.radius();
-            view.line(x, bottom, z, x, top, z, 0.75, true, budget);
+            view.clip(edges, x, bottom, z, x, top, z);
         }
+        drawEdges(view, edges, 0.75, true, budget);
     }
 
     private static void ring(final View view, final double x, final double y, final double z,
@@ -238,10 +266,8 @@ public final class SelectionVisualizer {
     }
 
     private record View(Player player, Location eye, double distance, int density, int frame) {
-        void line(final double x, final double y, final double z,
-                  final double toX, final double toY, final double toZ, final double step,
-                  final boolean dashed, final Budget budget) {
-            if (budget.empty()) return;
+        void clip(final ArrayList<Edge> edges, final double x, final double y, final double z,
+                  final double toX, final double toY, final double toZ) {
             final double dx = toX - x, dy = toY - y, dz = toZ - z;
             final double length = Math.sqrt(dx * dx + dy * dy + dz * dz);
             if (length == 0) return;
@@ -251,15 +277,10 @@ public final class SelectionVisualizer {
             final double reachSquared = distance * distance - (ex * ex + ey * ey + ez * ez - along * along);
             if (reachSquared <= 0) return;
             final double reach = Math.sqrt(reachSquared);
-            final double spacing = length / Math.max(1, (int) Math.ceil(length / step));
-            final int first = (int) Math.ceil(Math.max(0, along - reach) / spacing);
-            final int last = (int) Math.floor(Math.min(length, along + reach) / spacing);
-            for (int i = first; i <= last && !budget.empty(); i++) {
-                if (dashed && i % 7 >= 4) continue;
-                final Particle.DustOptions color = dashed ? PROTECTED : frame >= 0 && (i + frame & 31) < 3 ? HIGHLIGHT : ARENA;
-                final double offset = i * spacing;
-                point(color, x + ux * offset, y + uy * offset, z + uz * offset, budget);
-            }
+            final double first = Math.max(0, along - reach);
+            final double last = Math.min(length, along + reach);
+            if (first < last) edges.add(new Edge(x + ux * first, y + uy * first, z + uz * first,
+                    ux, uy, uz, last - first));
         }
 
         void point(final Particle.DustOptions color, final double x, final double y, final double z, final Budget budget) {
@@ -267,7 +288,7 @@ public final class SelectionVisualizer {
             final double dx = x - eye.getX(), dy = y - eye.getY(), dz = z - eye.getZ();
             if (dx * dx + dy * dy + dz * dz > distance * distance) return;
             budget.left--;
-            player.spawnParticle(Particle.DUST, x, y, z, 1, 0, 0, 0, 0, color);
+            player.spawnParticle(Particle.DUST, x, y, z, 1, 0, 0, 0, 0, color, true);
         }
     }
 }

@@ -1,8 +1,8 @@
 # ArenaRegenDX — Performance
 # Work yields on either the block limit or the adaptive time target.
 
-# Max block positions examined per batch at full TPS. The block loop also yields
-# when its time budget is spent.
+# Max checks per batch at full TPS. A matching row or uniform section counts
+# as one check. The block loop also yields when its time budget is spent.
 max-block-budget: 65536
 
 # Time budget for a block batch in milliseconds. Individual world operations,
@@ -35,8 +35,8 @@ nms-writes: true
 # Prefer CraftBlockEntityState snapshot NBT for chests/signs/etc.
 nbt-tiles: true
 
-# Folia: restore this many chunks per tick (each on its region thread).
-# Paper stays at 1 regardless — serial is safer on a single scheduler.
+# Folia region tasks per batch. Workers can continue through adjacent loaded
+# chunks they own within the shared budget. Other servers use one worker.
 parallel-chunks: 4
 
 # Show progress above the hotbar. Completion always uses one chat message.

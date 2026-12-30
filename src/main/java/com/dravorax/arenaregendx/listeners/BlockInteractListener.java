@@ -131,13 +131,13 @@ public final class BlockInteractListener implements Listener {
             return now;
         });
         if (!triggered.get()) return;
-        plugin.getSLF4JLogger().info("Auto-regenerating arena '{}' after arena damage.", arena.name());
+        ArenaRegenDXPlugin.LOG.info("Auto-regenerating arena '{}' after arena damage.", arena.name());
         final RegenMode mode = arena.asyncRegen() ? RegenMode.LAYER_BY_LAYER : RegenMode.INSTANT;
         final Settings.GeneralSettings general = plugin.configManager().general();
         regenManager.regen(arena.name(), mode, general.safeModeDefault, false)
                 .whenComplete((task, err) -> {
                     if (err != null) {
-                        plugin.getSLF4JLogger().warn("Auto-regen failed for '{}'", arena.name(), err);
+                        ArenaRegenDXPlugin.LOG.warn("Auto-regen failed for '{}'", arena.name(), err);
                     }
                 });
     }

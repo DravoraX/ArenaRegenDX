@@ -81,7 +81,7 @@ public final class TPSMonitor {
         // Probe fires on the global region every tick (period=1). On Paper this is
         // the main thread; on Folia the global region thread.
         probeTask = scheduler.runGlobalRepeating(this::probe, 1L, 1L);
-        plugin.getSLF4JLogger().info("TPS monitor started ({}).",
+        ArenaRegenDXPlugin.LOG.info("TPS monitor started ({}).",
                 scheduler.implementationName());
     }
 

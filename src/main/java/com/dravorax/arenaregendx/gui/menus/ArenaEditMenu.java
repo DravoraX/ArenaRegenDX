@@ -74,7 +74,7 @@ public final class ArenaEditMenu {
                         ColorUtil.loreLine("snapshot  #" + arena.latestSnapshotId()),
                         ColorUtil.loreLine("status  " + arena.status().name().toLowerCase()),
                         ColorUtil.loreLine("auto-reset  " + (arena.autoResetInterval() > 0 ? arena.autoResetInterval() + "s" : "off")),
-                        ColorUtil.loreLine("async  " + (arena.asyncRegen() ? "on" : "off")),
+                        ColorUtil.loreLine("auto mode  " + (arena.asyncRegen() ? "layer by layer" : "instant")),
                         ColorUtil.loreLine("speed  " + RegenSpeed.label(arena.regenSpeedPercent())
                                 + " → " + effectiveSpeed + "%"),
                         ColorUtil.loreLine("spawn  " + (arena.hasSpawn() ? "set" : "none"))
@@ -107,11 +107,11 @@ public final class ArenaEditMenu {
                 "remove 60 seconds",
                 arena.autoResetInterval() > 0 ? arena.autoResetInterval() + "s" : "off"));
         inv.setItem(SLOT_ASYNC, GuiItems.named(
-                arena.asyncRegen() ? "<green>" : "<red>",
-                arena.asyncRegen() ? "async on" : "async off",
+                "<green>",
+                arena.asyncRegen() ? "layer by layer" : "instant",
                 arena.asyncRegen() ? GuiHeads.ON : GuiHeads.OFF,
                 "auto / explosion style",
-                "on = layer    off = instant"));
+                "click to change"));
         inv.setItem(SLOT_SAVE, GuiItems.named("<gold>", "save snapshot", GuiHeads.SAVE,
                 "capture the live region"));
         inv.setItem(SLOT_PREVIEW, GuiItems.named("<aqua>", "preview dust", GuiHeads.PREVIEW,
@@ -194,8 +194,8 @@ public final class ArenaEditMenu {
                 arena.setAsyncRegen(!arena.asyncRegen());
                 gm.arenaManager().saveArena(arena);
                 player.sendMessage(ColorUtil.mini("<dark_gray>› <aqua>"
-                        + ColorUtil.smallCaps("async ")
-                        + "<white>" + ColorUtil.smallCaps(arena.asyncRegen() ? "on" : "off")));
+                        + ColorUtil.smallCaps("auto mode ")
+                        + "<white>" + ColorUtil.smallCaps(arena.asyncRegen() ? "layer by layer" : "instant")));
                 gm.openArenaEdit(player, arenaName);
             }
             case SLOT_SAVE -> {
@@ -211,7 +211,7 @@ public final class ArenaEditMenu {
                             "<dark_gray>› <green>" + ColorUtil.smallCaps("saved ") + "<aqua>#" + meta.snapshotId())));
                 }).exceptionally(t -> {
                     gm.plugin().scheduler().runAtEntity(player, () -> player.sendMessage(
-                            net.kyori.adventure.text.Component.text("Snapshot save failed. " + t.getMessage())));
+                            "Snapshot save failed. " + t.getMessage()));
                     return null;
                 });
             }
@@ -235,7 +235,7 @@ public final class ArenaEditMenu {
                                     "<red>" + ColorUtil.smallCaps("deleted ") + "<aqua>" + arena.name())));
                         } catch (final RuntimeException error) {
                             gm.plugin().scheduler().runAtEntity(player, () -> player.sendMessage(
-                                    net.kyori.adventure.text.Component.text("Delete failed. " + error.getMessage())));
+                                    "Delete failed. " + error.getMessage()));
                         }
                     });
                 } else {
@@ -262,7 +262,7 @@ public final class ArenaEditMenu {
             player.sendMessage(ColorUtil.mini("<red>" + ColorUtil.smallCaps("no snapshot. save first.")));
             return;
         }
-        final boolean safe = !player.hasPermission("arenaregendx.bypass");
+        final boolean safe = gm.configManager().general().safeModeDefault && !player.hasPermission("arenaregendx.bypass");
         gm.regenManager().regenSnapshot(arena.name(), mode, safe, 0L, player).exceptionally(t -> {
             gm.plugin().scheduler().runAtEntity(player, () -> player.sendMessage(ColorUtil.mini(
                     "<red>" + ColorUtil.smallCaps("regen failed"))));

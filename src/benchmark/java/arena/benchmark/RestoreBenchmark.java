@@ -28,13 +28,17 @@ public final class RestoreBenchmark extends JavaPlugin {
     private static final String DISPLAY_TEXT = "Arena benchmark";
     private final List<Scenario> scenarios = List.of(new Scenario("duel", 1024, 32, 8, 29),
             new Scenario("match", 1408, 64, 20, 127), new Scenario("warzone", 1792, 96, 24, 3),
-            new Scenario("million", 2176, 128, 64, 4093));
+            new Scenario("million", 2176, 128, 64, 4093), new Scenario("dense", 2560, 128, 64, 1));
     private World world;
     private ArenaRegenAPI api;
     private ArenaRegenDXPlugin target;
     private final String suffix = Long.toString(System.currentTimeMillis());
 
     @Override public void onEnable() {
+        if (!com.dravorax.arenaregendx.scheduler.ServerAccess.PAPER) {
+            Bukkit.getScheduler().runTaskLater(this, () -> BukkitChecks.run(this), 40L);
+            return;
+        }
         Bukkit.getGlobalRegionScheduler().runDelayed(this, task -> {
             world = Bukkit.getWorlds().getFirst();
             api = ArenaRegenAPI.get();
@@ -116,7 +120,7 @@ public final class RestoreBenchmark extends JavaPlugin {
         final int extra = attempt - WARM_RUNS - COLD_RUNS;
         final RegenMode mode = extra > 0 ? RegenMode.values()[extra] : RegenMode.INSTANT;
         if (cold || extra > 0) target.snapshotManager().clearCache();
-        api.regen(arena, mode, extra > 0).whenComplete((result, error) -> {
+        api.regen(arena, mode, extra > 0 || s.damageStride == 1).whenComplete((result, error) -> {
             double millis = (System.nanoTime() - start) / 1_000_000.0;
             timer.cancel();
             if (error != null) {
@@ -152,7 +156,9 @@ public final class RestoreBenchmark extends JavaPlugin {
                         percentile(values, 0.95), percentile(values, 1), values.length, loaded,
                         (s.width / 16) * (s.width / 16), result.blocksApplied(), result.blocksSkipped(), sectionSkips(result)));
                 Bukkit.getGlobalRegionScheduler().runDelayed(this, task -> {
-                    if (attempt < WARM_RUNS + COLD_RUNS + (s.name.equals("duel") ? RegenMode.values().length - 1 : 0)) run(s, arena, attempt + 1, next);
+                    final int last = s.damageStride == 1 ? 2 : WARM_RUNS + COLD_RUNS
+                            + (s.name.equals("duel") ? RegenMode.values().length - 1 : 0);
+                    if (attempt < last) run(s, arena, attempt + 1, next);
                     else next.run();
                 }, 12);
             }).exceptionally(this::failed);
@@ -168,7 +174,10 @@ public final class RestoreBenchmark extends JavaPlugin {
             final int x = -513 + 32 * i;
             names.add(name);
             chain = chain.thenCompose(ignored -> api.createArena(name, world, at(x, -20, Z - 3), at(x + 17, 217, Z + 13)))
-                    .thenCompose(arena -> api.saveSnapshot(name)).thenAccept(metadata -> {});
+                    .thenCompose(arena -> {
+                        if (arena.asyncRegen()) throw new AssertionError("Automatic reset defaulted to layer mode");
+                        return api.saveSnapshot(name);
+                    }).thenAccept(metadata -> {});
         }
         chain.thenCompose(ignored -> {
             target.snapshotManager().clearCache();
@@ -240,9 +249,10 @@ public final class RestoreBenchmark extends JavaPlugin {
             });
         };
         CompletableFuture<Void> chain = CompletableFuture.completedFuture(null);
-        for (int from = 0; from < side * side; from += 8) {
+        final int batch = s.damageStride == 1 ? 1 : 8;
+        for (int from = 0; from < side * side; from += batch) {
             final int start = from;
-            final int end = Math.min(side * side, start + 8);
+            final int end = Math.min(side * side, start + batch);
             chain = chain.thenCompose(ignored -> {
                 List<CompletableFuture<Void>> jobs = new ArrayList<>();
                 for (int i = start; i < end; i++) jobs.add(launch.apply(i));

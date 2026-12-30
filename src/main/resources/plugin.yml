@@ -2,7 +2,7 @@
 # ArenaRegenDX - High-performance arena regeneration
 # Author: DravoraX
 # License: Licensed exclusively to DravoraX
-# Paper / Folia 1.21.8+ · Java 21+
+# Paper / Folia / Spigot / CraftBukkit 1.21.11–26.3 · Java 21+
 # ============================================================================
 name: ArenaRegenDX
 version: '${version}'
