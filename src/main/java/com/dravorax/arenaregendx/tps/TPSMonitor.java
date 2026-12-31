@@ -13,7 +13,6 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.lang.reflect.Method;
-import java.util.concurrent.atomic.AtomicLongArray;
 
 /**
  * Lightweight TPS (ticks-per-second) monitor with adaptive block-budget computation.
@@ -37,15 +36,16 @@ import java.util.concurrent.atomic.AtomicLongArray;
 public final class TPSMonitor {
 
     private static final int WINDOW = 60; // 60 samples ≈ 3s @ 20 samples/s
-    private static final long NOMINAL_TICK_NANOS = 50_000_000L; // 50ms
 
     private final ArenaRegenDXPlugin plugin;
     private final SchedulerAdapter scheduler;
 
-    // Rolling window of measured tick intervals (ms).
-    private final AtomicLongArray intervalsMs = new AtomicLongArray(WINDOW);
-    private volatile int writeIndex = 0;
-    private volatile int samples = 0;
+    // Only the global tick probe writes the window. Readers use the single published mean.
+    private final long[] intervalsNanos = new long[WINDOW];
+    private int writeIndex;
+    private int samples;
+    private long totalNanos;
+    private volatile double averageMs = 50.0;
 
     // Last probe fire time.
     private volatile long lastFireNanos = 0L;
@@ -108,13 +108,15 @@ public final class TPSMonitor {
         final long elapsedNanos = now - last;
         // Clamp absurd values (e.g., GC pauses) to a sane range [5ms, 5s].
         final long clamped = Math.max(5_000_000L, Math.min(elapsedNanos, 5_000_000_000L));
-        final long ms = clamped / 1_000_000L;
-        final int idx = writeIndex;
-        intervalsMs.set(idx, ms);
-        writeIndex = (idx + 1) % WINDOW;
-        if (samples < WINDOW) {
-            samples++;
-        }
+        recordInterval(clamped);
+    }
+
+    void recordInterval(long nanos) {
+        totalNanos += nanos - intervalsNanos[writeIndex];
+        intervalsNanos[writeIndex] = nanos;
+        writeIndex = (writeIndex + 1) % WINDOW;
+        if (samples < WINDOW) samples++;
+        averageMs = totalNanos / (samples * 1_000_000.0);
     }
 
     // -----------------------------------------------------------------------
@@ -155,15 +157,11 @@ public final class TPSMonitor {
      * @return average tick time in ms (derived from probe samples).
      */
     public double averageTickTimeMs() {
-        final int n = samples;
-        if (n == 0) {
-            return 50.0; // nominal assumption
-        }
-        long sum = 0L;
-        for (int i = 0; i < n; i++) {
-            sum += intervalsMs.get(i);
-        }
-        return (double) sum / n;
+        return averageMs;
+    }
+
+    public double budgetTPS() {
+        return Math.min(currentTPS(), derivedTPS());
     }
 
     /**
@@ -180,7 +178,10 @@ public final class TPSMonitor {
      * @return blocks-per-tick budget, always ≥ 100.
      */
     public int adaptiveBlockBudget() {
-        final double tps = Math.min(currentTPS(), derivedTPS());
+        return adaptiveBlockBudget(budgetTPS());
+    }
+
+    public int adaptiveBlockBudget(double tps) {
         final int max = maxBudget;
         if (tps >= tpsFull) {
             return max;
@@ -204,7 +205,10 @@ public final class TPSMonitor {
      * inside the restorer.
      */
     public long adaptiveNanosBudget() {
-        final double tps = Math.min(currentTPS(), derivedTPS());
+        return adaptiveNanosBudget(budgetTPS());
+    }
+
+    public long adaptiveNanosBudget(double tps) {
         final long max = maxTickNanos;
         if (tps >= tpsFull) {
             return max;
@@ -248,19 +252,7 @@ public final class TPSMonitor {
     // -----------------------------------------------------------------------
 
     private double derivedTPS() {
-        final int n = samples;
-        if (n == 0) {
-            return 20.0;
-        }
-        long sum = 0L;
-        for (int i = 0; i < n; i++) {
-            sum += intervalsMs.get(i);
-        }
-        final double avgMs = (double) sum / n;
-        if (avgMs <= 0.0) {
-            return 20.0;
-        }
-        return clamp(1000.0 / avgMs);
+        return clamp(1000.0 / averageMs);
     }
 
     private @Nullable double[] nativeTPS() {

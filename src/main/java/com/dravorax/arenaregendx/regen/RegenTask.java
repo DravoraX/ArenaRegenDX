@@ -45,7 +45,9 @@ import java.util.function.IntFunction;
 /** Applies a validated snapshot in resumable batches on the owning chunk regions. */
 public final class RegenTask {
 
-    private static final int LOCAL_CHUNKS_PER_BATCH = 24;
+    // Allow cheap loaded work to use spare time. Cold prefetch remains bounded separately.
+    private static final int LOCAL_CHUNKS_PER_BATCH = 96;
+    private static final int ORDERED_CHUNKS_PER_BATCH = 24;
 
     private enum Phase { EVACUATE, BLOCKS, ENTITIES }
 
@@ -407,7 +409,7 @@ public final class RegenTask {
 
     private void applyRegionEntities(final boolean evacuating, final long nanoBudget, final Runnable onBatchDone) {
         final int width = singleThreaded ? 1 : parallelism;
-        final int stride = singleThreaded ? 1 : Math.clamp(LOCAL_CHUNKS_PER_BATCH / width, 1, 6);
+        final int stride = singleThreaded ? 1 : Math.clamp(LOCAL_CHUNKS_PER_BATCH / width, 1, 24);
         final Map<Thread, Long> deadlines = new ConcurrentHashMap<>();
         dispatch(ranges(phaseChunk, width, stride, false), start -> {
             final long deadline = deadline(deadlines, nanoBudget);
@@ -442,7 +444,7 @@ public final class RegenTask {
         final int width = mode == RegenMode.CHUNK_BY_CHUNK ? 1
                 : Math.min(parallelism, Math.max(1, Math.min(blockBudget / 256, (int) (nanoBudget / 500_000L))));
         final int stride = singleThreaded || mode == RegenMode.CHUNK_BY_CHUNK ? 1
-                : Math.clamp(LOCAL_CHUNKS_PER_BATCH / width, 1, 6);
+                : Math.clamp(LOCAL_CHUNKS_PER_BATCH / width, 1, 24);
         final AtomicInteger remainingChecks = new AtomicInteger(blockBudget);
         final Map<Thread, Long> deadlines = new ConcurrentHashMap<>();
         dispatch(ranges(chunkCursor, width, stride, true), start -> {
@@ -544,7 +546,7 @@ public final class RegenTask {
             final long deadline = System.nanoTime() + nanoBudget;
             int remaining = blockBudget;
             int local = start;
-            for (int i = 0; i < LOCAL_CHUNKS_PER_BATCH && !cancelled && !isFailed(); i++) {
+            for (int i = 0; i < ORDERED_CHUNKS_PER_BATCH && !cancelled && !isFailed(); i++) {
                 final Slice volume = slice(local, lowY, highY, wave);
                 final SliceResult result = restoreSlice(local, volume, orderedOffset, remaining, deadline, wave);
                 remaining -= result.checks;
@@ -608,6 +610,8 @@ public final class RegenTask {
         if (offset == count) return new SliceResult(offset, 0);
         final Chunk chunk = world.getChunkAt(chunkX(local), chunkZ(local));
         final ChunkSections reader = !deltaSkip || nativePalette == null ? null : ChunkSections.read(chunk, world.getMinHeight());
+        final Object level = !wave && reader != null && FastBlockWriter.nmsEnabled()
+                ? NmsAccess.levelHandle(world) : null;
         final int plane = slice.width * slice.depth;
         final int centerX = originX + sizeX / 2;
         final int centerY = originY + sizeY / 2;
@@ -616,7 +620,7 @@ public final class RegenTask {
         int checks = 0;
         int lastWrites = 0;
         while (offset < count && checks < blockBudget && !cancelled && !isFailed()) {
-            // A native equality check is cheap. Check the clock after each write or 32 reads.
+            // A native equality check is cheap. Check the clock after a changed row, individual write or 32 reads.
             if (checks > 0 && (counts.writes != lastWrites || (checks & 31) == 0)) {
                 if (System.nanoTime() >= deadline) break;
                 lastWrites = counts.writes;
@@ -639,12 +643,25 @@ public final class RegenTask {
                 }
             }
             if (!wave && reader != null && x == slice.x && slice.width > 1
-                    && !exclusions.canIntersect(x, y, z, x + slice.width - 1, y, z)
-                    && reader.matchesRow(x, y, z, slice.width, ids,
-                            snapshot.flatIndex(x - originX, y - originY, z - originZ), nativePalette, tilePalette)) {
-                counts.skips += slice.width;
-                offset += slice.width;
-                continue;
+                    && !exclusions.canIntersect(x, y, z, x + slice.width - 1, y, z)) {
+                final int flat = snapshot.flatIndex(x - originX, y - originY, z - originZ);
+                if (reader.matchesRow(x, y, z, slice.width, ids, flat, nativePalette, tilePalette)) {
+                    counts.skips += slice.width;
+                    offset += slice.width;
+                    continue;
+                }
+                // A changed row still compares each voxel. Reuse the coordinates and flat
+                // offset, and only enter the general writer for tiles or unsupported states.
+                if (level != null && checks - 1 + slice.width <= blockBudget) {
+                    final int processed = restoreRow(chunk, reader, level, x, y, z, flat, slice.width, counts);
+                    offset += processed;
+                    checks += processed - 1;
+                    // A tile can end the fast path mid-row. Resume the slice at the next
+                    // voxel while time remains, including when every row contains a tile.
+                    if (System.nanoTime() >= deadline) break;
+                    lastWrites = counts.writes;
+                    continue;
+                }
             }
             if (wave && Math.abs(y - centerY) < waveRadius && Math.abs(z - centerZ) < waveRadius
                     && Math.abs(x - centerX) < waveRadius) {
@@ -656,6 +673,30 @@ public final class RegenTask {
         }
         counts.publish();
         return new SliceResult(offset, checks);
+    }
+
+    private int restoreRow(final Chunk chunk, final ChunkSections reader, final Object level,
+                           final int x, final int y, final int z, final int flat, final int width,
+                           final Counts counts) {
+        for (int i = 0; i < width; i++) {
+            final int id = ids[flat + i];
+            final Object state = nativePalette[id];
+            if (!tilePalette[id] && state != null) {
+                final Boolean match = reader.matches(x + i, y, z, state, airFlags[id]);
+                if (Boolean.TRUE.equals(match)) {
+                    counts.skips++;
+                    continue;
+                }
+                if (match != null && NmsAccess.write(level, x + i, y, z, state)) {
+                    counts.writes++;
+                    continue;
+                }
+            }
+            // Preserve the per-write time check for expensive tile or fallback work.
+            restoreVoxel(chunk, reader, x + i, y, z, counts);
+            return i + 1;
+        }
+        return width;
     }
 
     // A slice belongs to one region. Publish statistics once, avoiding shared writes per voxel.

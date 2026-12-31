@@ -64,7 +64,8 @@ public final class NmsAccess {
         try {
             final Class<?> craftWorld = Class.forName("org.bukkit.craftbukkit.CraftWorld");
             final Class<?> craftData = Class.forName("org.bukkit.craftbukkit.block.data.CraftBlockData");
-            getHandle = MethodHandles.lookup().unreflect(craftWorld.getMethod("getHandle"));
+            getHandle = MethodHandles.lookup().unreflect(craftWorld.getMethod("getHandle"))
+                    .asType(MethodType.methodType(Object.class, World.class));
             getNmsState = MethodHandles.lookup().unreflect(craftData.getMethod("getState"));
 
             Class<?> blockPos = load("net.minecraft.core.BlockPos");
@@ -86,7 +87,8 @@ public final class NmsAccess {
             if (set == null) {
                 throw new IllegalStateException("Level.setBlock not found");
             }
-            setBlock = MethodHandles.lookup().unreflect(set);
+            setBlock = MethodHandles.lookup().unreflect(set).asType(MethodType.methodType(
+                    boolean.class, Object.class, Object.class, Object.class, int.class));
 
             try {
                 final Class<?> craftBes = Class.forName("org.bukkit.craftbukkit.block.CraftBlockEntityState");
@@ -144,19 +146,27 @@ public final class NmsAccess {
 
     public static boolean setBlock(@NotNull final World world, final int x, final int y, final int z,
                                    @NotNull final Object nmsState) {
-        if (!AVAILABLE) return false;
+        return write(levelHandle(world), x, y, z, nmsState);
+    }
+
+    /** Resolve once per slice on the owner thread. Never retain the level across ticks. */
+    public static @Nullable Object levelHandle(final World world) {
+        if (!AVAILABLE) return null;
         try {
-            final Object level = GET_HANDLE.invoke(world);
+            return (Object) GET_HANDLE.invokeExact(world);
+        } catch (final Throwable unavailable) {
+            return null;
+        }
+    }
+
+    public static boolean write(final @Nullable Object level, final int x, final int y, final int z,
+                                final Object nmsState) {
+        if (level == null) return false;
+        try {
             final Object pos = (Object) BLOCK_POS_CTOR.invokeExact(x, y, z);
-            return (boolean) SET_BLOCK.invoke(level, pos, nmsState, FLAGS_NO_PHYSICS);
-        } catch (final Throwable t) {
-            try {
-                final Object level = GET_HANDLE.invoke(world);
-                final Object pos = (Object) BLOCK_POS_CTOR.invokeExact(x, y, z);
-                return (boolean) SET_BLOCK.invoke(level, pos, nmsState, 2 | 16);
-            } catch (final Throwable t2) {
-                return false;
-            }
+            return (boolean) SET_BLOCK.invokeExact(level, pos, nmsState, FLAGS_NO_PHYSICS);
+        } catch (final Throwable unavailable) {
+            return false; // Caller uses the Bukkit writer.
         }
     }
 

@@ -8,6 +8,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
+import org.bukkit.block.Barrel;
 import org.bukkit.block.Chest;
 import org.bukkit.entity.TextDisplay;
 import org.bukkit.inventory.ItemStack;
@@ -28,7 +29,8 @@ public final class RestoreBenchmark extends JavaPlugin {
     private static final String DISPLAY_TEXT = "Arena benchmark";
     private final List<Scenario> scenarios = List.of(new Scenario("duel", 1024, 32, 8, 29),
             new Scenario("match", 1408, 64, 20, 127), new Scenario("warzone", 1792, 96, 24, 3),
-            new Scenario("million", 2176, 128, 64, 4093), new Scenario("dense", 2560, 128, 64, 1));
+            new Scenario("million", 2176, 128, 64, 4093), new Scenario("dense", 2560, 128, 64, 1),
+            new Scenario("containers", 2944, 32, 8, 1));
     private World world;
     private ArenaRegenAPI api;
     private ArenaRegenDXPlugin target;
@@ -60,7 +62,13 @@ public final class RestoreBenchmark extends JavaPlugin {
         getLogger().info("BENCH_SCENARIO " + s.name + " blocks=" + (s.width * s.width * s.height));
         withChunks(s, chunk -> {
             chunk.addPluginChunkTicket(this);
-            forBlocks(s, chunk, (x, y, z, material) -> world.getBlockAt(x, y, z).setType(material, false));
+            forBlocks(s, chunk, (x, y, z, material) -> {
+                var block = world.getBlockAt(x, y, z);
+                block.setType(material, false);
+                if (material == Material.BARREL) {
+                    ((Barrel) block.getState()).getInventory().setItem(0, new ItemStack(Material.GOLD_INGOT, 1 + (z & 15)));
+                }
+            });
             if (chunk.getX() == s.x >> 4 && chunk.getZ() == Z >> 4) {
                 chest(s).getBlockInventory().setItem(0, new ItemStack(Material.DIAMOND, 7));
                 world.spawn(at(s.x + 2.5, Y + 1, Z + 0.5), TextDisplay.class,
@@ -144,6 +152,11 @@ public final class RestoreBenchmark extends JavaPlugin {
                 forBlocks(s, chunk, (x, y, z, material) -> {
                     Material expected = protectedBlock(s, x, y, z) ? Material.EMERALD_BLOCK : material;
                     Material actual = world.getBlockAt(x, y, z).getType();
+                    if (expected == Material.BARREL && actual == expected) {
+                        var item = ((Barrel) world.getBlockAt(x, y, z).getState()).getInventory().getItem(0);
+                        if (item == null || item.getType() != Material.GOLD_INGOT || item.getAmount() != 1 + (z & 15))
+                            throw new AssertionError("Barrel contents differ");
+                    }
                     if (actual != expected) throw new AssertionError("Expected " + expected + " at " + x + "," + y + "," + z + " but saw " + actual);
                 });
                 if (chunk.getX() == s.x >> 4 && chunk.getZ() == Z >> 4) {
@@ -288,6 +301,7 @@ public final class RestoreBenchmark extends JavaPlugin {
 
     private Material expected(Scenario s, int x, int y, int z) {
         if (x == s.x + 1 && y == Y && z == Z) return Material.CHEST;
+        if (s.name.equals("containers") && (x & 15) == 6 && y == Y) return Material.BARREL;
         if (y == Y) return Material.STONE;
         if (y < Y + 5 && (x == s.x || z == Z || x == s.x + s.width - 1 || z == Z + s.width - 1
                 || (x & 15) < 3 && (z & 15) < 3)) return Material.OAK_PLANKS;

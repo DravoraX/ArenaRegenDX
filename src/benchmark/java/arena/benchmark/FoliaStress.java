@@ -20,7 +20,10 @@ import java.util.function.IntFunction;
 
 /** Destructive integration fixture for an isolated flat Folia world. */
 final class FoliaStress {
-    private static final int COUNT = 4, SIDE = 128, BASE = 64, Z = 1024;
+    private static final int COUNT = Integer.getInteger("ardx.arenas", 4);
+    private static final int SIDE = Integer.getInteger("ardx.side", 128);
+    private static final int WIDTH = SIDE / 16, BASE = 64, Z = 1024;
+    private static final int VOLUME = SIDE * SIDE * 64;
     private static final int ROUNDS = Integer.getInteger("ardx.rounds", 12);
     private static final boolean WALK = Boolean.getBoolean("ardx.walk");
     private final java.util.Set<java.util.UUID> walkers = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -38,10 +41,15 @@ final class FoliaStress {
 
     private int x(int i) { return 1024 + Integer.getInteger("ardx.spacing", 4096) * i; }
     private String name(int i) { return "load" + i; }
-    private Location at(int i) { return new Location(world, x(i) + 64.5, 127, Z + 64.5); }
+    private Location at(int i) { return new Location(world, x(i) + SIDE / 2 + 0.5, 127, Z + SIDE / 2 + 0.5); }
     private ArenaRegenDXPlugin target() { return ArenaRegenDXPlugin.getInstance(); }
 
     void start() {
+        int spacing = Integer.getInteger("ardx.spacing", 4096);
+        if (COUNT < 2 || COUNT > 16 || SIDE < 64 || SIDE > 512 || SIDE % 16 != 0
+                || spacing < SIDE || spacing > 100000 || spacing % 16 != 0 || ROUNDS < 2)
+            throw new IllegalArgumentException("Bad stress fixture dimensions");
+        plugin.getLogger().info("STRESS_LAYOUT " + COUNT + " " + SIDE + " " + spacing + " " + WALK);
         later(30, () -> {
             world = Bukkit.getWorlds().getFirst();
             api = ArenaRegenAPI.get();
@@ -50,7 +58,7 @@ final class FoliaStress {
                 for (int j = 0; j < COUNT; j++) {
                     final int i = j;
                     chain = chain.thenCompose(ignore -> api.createArena(name(i), world,
-                            new Location(world, x(i), BASE, Z), new Location(world, x(i)+127, BASE+63, Z+127)))
+                            new Location(world, x(i), BASE, Z), new Location(world, x(i)+SIDE-1, BASE+63, Z+SIDE-1)))
                             .thenCompose(a -> api.saveSnapshot(a.name())).thenAccept(meta -> {});
                 }
                 return chain;
@@ -66,19 +74,19 @@ final class FoliaStress {
 
     // Setup, damage and verification are deliberately outside all timing windows.
     private CompletableFuture<Void> chunks(int i, int index, int height, Material material, boolean initial, boolean verify) {
-        if (index == 64 || height == 0) return CompletableFuture.completedFuture(null);
-        int cx = (x(i) >> 4) + index % 8, cz = (Z >> 4) + index / 8;
+        if (index == WIDTH * WIDTH || (height == 0 && !verify)) return CompletableFuture.completedFuture(null);
+        int cx = (x(i) >> 4) + index % WIDTH, cz = (Z >> 4) + index / WIDTH;
         var done = new CompletableFuture<Void>();
         world.getChunkAtAsync(cx, cz, true).whenComplete((chunk, error) -> {
             if (error != null) { done.completeExceptionally(error); return; }
             Bukkit.getRegionScheduler().run(plugin, world, cx, cz, t -> {
                 try {
                     if (initial) chunk.addPluginChunkTicket(plugin);
-                    for (int y = BASE + 63 - height; y < BASE + 63; y++) {
+                    for (int y = verify ? BASE : BASE + 63 - height; y < BASE + (verify ? 64 : 63); y++) {
                         for (int z = 0; z < 16; z++) for (int dx = 0; dx < 16; dx++) {
                             var block = chunk.getBlock(dx, y, z);
                             if (verify) {
-                                if (block.getType() != material) throw new AssertionError("Wrong block at " + block.getLocation());
+                                if (block.getType() != (y == BASE + 63 ? Material.AIR : material)) throw new AssertionError("Wrong block at " + block.getLocation());
                             } else block.setType(material, false);
                         }
                     }
@@ -90,8 +98,8 @@ final class FoliaStress {
     }
 
     private void connect() {
-        if (Bukkit.getOnlinePlayers().size() != 8) {
-            if (++waits > 100) throw new AssertionError("Expected eight clients");
+        if (Bukkit.getOnlinePlayers().size() != 2 * COUNT) {
+            if (++waits > 100) throw new AssertionError("Expected two clients per arena");
             later(20, this::connect);
             return;
         }
@@ -138,7 +146,7 @@ final class FoliaStress {
         probes.add(global);
         Bukkit.getGlobalRegionScheduler().runAtFixedRate(plugin, t -> {
             if (failed) { t.cancel(); return; }
-            if (Bukkit.getOnlinePlayers().size() != 8) { fail(new AssertionError("Player count changed")); return; }
+            if (Bukkit.getOnlinePlayers().size() != 2 * COUNT) { fail(new AssertionError("Player count changed")); return; }
             global.tick();
             if (measuring) {
                 var manager = target().regenManager();
@@ -157,7 +165,7 @@ final class FoliaStress {
             begin();
             all(i -> api.regen(name(i), RegenMode.INSTANT, true).thenAccept(task -> {
                 int expected = height * SIDE * SIDE;
-                if (task.blocksApplied() != expected || task.blocksSkipped() != 1048576 - expected)
+                if (task.blocksApplied() != expected || task.blocksSkipped() != VOLUME - expected)
                     throw new AssertionError("Bad coverage " + i + ": " + task.blocksApplied() + "/" + task.blocksSkipped());
                 plugin.getLogger().info("STRESS_JOB " + n + " " + i + " " + (System.nanoTime()-start)/1000000);
             })).thenRun(() -> {
@@ -204,7 +212,7 @@ final class FoliaStress {
                         if (manager.activeCount() != 0 || manager.queueSize() != 0 || manager.isRegenerating())
                             throw new AssertionError("Cancellation did not drain");
                         api.regen(name(0), RegenMode.INSTANT, true).thenAccept(task -> {
-                            if (task.blocksApplied() != 0 || task.blocksSkipped() != 1048576)
+                            if (task.blocksApplied() != 0 || task.blocksSkipped() != VOLUME)
                                 throw new AssertionError("Resubmit after cancellation");
                             plugin.getLogger().info("STRESS_CANCEL_PASSED");
                             plugin.getLogger().info("STRESS_PASSED");
@@ -225,7 +233,7 @@ final class FoliaStress {
         measuring = false;
         if (WALK) {
             plugin.getLogger().info("STRESS_WALKERS " + n + " " + walkers.size());
-            if (n >= 0 && walkers.size() != 8) throw new AssertionError("Missing movement");
+            if (n >= 0 && walkers.size() != 2 * COUNT) throw new AssertionError("Missing movement");
         }
         plugin.getLogger().info("STRESS_ROUND " + n + " " + height + " " + elapsed + " " + peak.get());
         for (int i = 0; i < probes.size(); i++) probes.get(i).report(n, i);

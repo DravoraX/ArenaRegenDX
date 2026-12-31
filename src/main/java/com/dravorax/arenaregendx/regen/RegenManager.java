@@ -112,7 +112,9 @@ public final class RegenManager {
         final ActiveJob head = queue.peek();
         if (head != null && canAdmit(head) && queue.remove(head) && !head.task.isDone()) running.add(head);
         if (running.isEmpty()) return;
-        final long nanos = tpsMonitor.adaptiveNanosBudget();
+        final double tps = tpsMonitor.budgetTPS();
+        final int checks = tpsMonitor.adaptiveBlockBudget(tps);
+        final long nanos = tpsMonitor.adaptiveNanosBudget(tps);
         final var quota = running.size() > 1 ? new RegenTask.WorkerQuota(nanos) : null;
         for (final ActiveJob job : running) {
             if (job.task.isDone()) continue;
@@ -121,7 +123,7 @@ public final class RegenManager {
                 plugin.changeTracker().clear(job.arenaName);
             }
             updateFeedback(job);
-            if (!job.batchInFlight) dispatch(job, nanos, quota);
+            if (!job.batchInFlight) dispatch(job, checks, nanos, quota);
         }
     }
 
@@ -151,12 +153,12 @@ public final class RegenManager {
                 || (long) b.originZ() + b.sizeZ() + 512 <= a.originZ();
     }
 
-    private void dispatch(final ActiveJob job, final long nanos, final @Nullable RegenTask.WorkerQuota quota) {
+    private void dispatch(final ActiveJob job, final int checks, final long nanos, final @Nullable RegenTask.WorkerQuota quota) {
         job.batchInFlight = true;
         final int speedPercent = Math.max(10, Math.min(500, job.speedPercent));
         final double speedMul = speedPercent / 100.0;
         // Floor before multiply so slow presets actually reduce throughput.
-        final int budget = Math.clamp(Math.round(tpsMonitor.adaptiveBlockBudget() * speedMul), 1, Integer.MAX_VALUE);
+        final int budget = Math.clamp(Math.round(checks * speedMul), 1, Integer.MAX_VALUE);
         final long nanoBudget = Math.max(50_000L, (long) (
                 nanos * Math.min(1.0, speedMul)));
         try {

@@ -13,7 +13,7 @@ plugins {
 }
 
 group = 'com.dravorax.arenaregendx'
-version = '2.4.0'
+version = '2.5.0'
 base {
     archivesName = 'ArenaRegenDX'
 }
@@ -74,7 +74,7 @@ tasks.register('benchmarkJar', Jar) {
 }
 
 tasks.named('test') {
-    exclude '**/SnapshotCodecTest.class', '**/ArenaIndexTest.class'
+    exclude '**/SnapshotCodecTest.class', '**/ArenaIndexTest.class', '**/TPSMonitorTest.class'
 }
 
 tasks.register('verifySnapshotCodec', JavaExec) {
@@ -93,8 +93,16 @@ tasks.register('verifyArenaIndex', JavaExec) {
     javaLauncher = javaToolchains.launcherFor(java.toolchain)
 }
 
+tasks.register('verifyTPSMonitor', JavaExec) {
+    group = 'verification'
+    dependsOn testClasses
+    classpath = sourceSets.test.output + sourceSets.test.compileClasspath
+    mainClass = 'com.dravorax.arenaregendx.tps.TPSMonitorTest'
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+}
+
 tasks.named('check') {
-    dependsOn tasks.named('verifySnapshotCodec'), tasks.named('verifyArenaIndex')
+    dependsOn tasks.named('verifySnapshotCodec'), tasks.named('verifyArenaIndex'), tasks.named('verifyTPSMonitor')
 }
 
 processResources {
