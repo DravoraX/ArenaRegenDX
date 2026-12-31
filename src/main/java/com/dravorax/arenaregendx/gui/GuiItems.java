@@ -22,7 +22,7 @@ import java.util.List;
 public final class GuiItems {
 
     public static final String BRAND =
-            "<gradient:#7af0d8:#f7c948>" + ColorUtil.smallCaps("arena regen dx") + "</gradient>";
+            "<gradient:#79E3FF:#BDA9FF>" + ColorUtil.smallCaps("arena regen dx") + "</gradient>";
 
     private GuiItems() {
     }
@@ -32,11 +32,11 @@ public final class GuiItems {
     }
 
     public static @NotNull ItemStack header() {
-        return pane(Material.CYAN_STAINED_GLASS_PANE);
+        return pane(Material.BLUE_STAINED_GLASS_PANE);
     }
 
     public static @NotNull ItemStack accent() {
-        return pane(Material.ORANGE_STAINED_GLASS_PANE);
+        return pane(Material.PURPLE_STAINED_GLASS_PANE);
     }
 
     public static @NotNull ItemStack dark() {
@@ -72,18 +72,16 @@ public final class GuiItems {
     public static void frame(@NotNull final org.bukkit.inventory.Inventory inv) {
         final int size = inv.getSize();
         final int rows = size / 9;
+        final ItemStack edge = filler(), slate = dark(), lilac = accent(), blue = header();
         for (int i = 0; i < 9; i++) {
-            inv.setItem(i, header());
-            inv.setItem(size - 9 + i, dark());
+            final int distance = Math.abs(i - 4);
+            inv.setItem(i, distance == 1 ? blue : distance == 2 ? lilac : edge);
+            inv.setItem(size - 9 + i, distance == 1 ? slate : edge);
         }
         for (int row = 1; row < rows - 1; row++) {
-            inv.setItem(row * 9, filler());
-            inv.setItem(row * 9 + 8, filler());
+            inv.setItem(row * 9, row == 1 ? slate : edge);
+            inv.setItem(row * 9 + 8, row == 1 ? slate : edge);
         }
-        inv.setItem(0, accent());
-        inv.setItem(8, accent());
-        inv.setItem(size - 9, accent());
-        inv.setItem(size - 1, accent());
     }
 
     public static void fillBackground(@NotNull final org.bukkit.inventory.Inventory inv) {

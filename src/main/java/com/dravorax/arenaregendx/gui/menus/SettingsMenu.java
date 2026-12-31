@@ -28,7 +28,7 @@ public final class SettingsMenu {
     public static @NotNull Inventory build(@NotNull final GuiManager gm, @NotNull final Player player) {
         final GuiManager.GuiHolder holder = new GuiManager.GuiHolder(GuiManager.GuiType.SETTINGS, 0);
         final Inventory inv = Bukkit.createInventory(holder, 54, ColorUtil.mini(
-                "<dark_gray>› <aqua>" + ColorUtil.smallCaps("settings") + " <dark_gray>‹"));
+                "<dim>› <ice>" + ColorUtil.smallCaps("settings") + " <dim>‹"));
         holder.inventory(inv);
         GuiItems.frame(inv);
 
@@ -36,28 +36,28 @@ public final class SettingsMenu {
         final var particles = gm.configManager().particles();
 
         inv.setItem(4, GuiItems.head(GuiHeads.SETTINGS,
-                ColorUtil.named("<aqua>", "settings"),
+                ColorUtil.named("<ice>", "settings"),
                 java.util.List.of(ColorUtil.loreLine("click a head — it saves to disk"))));
 
         inv.setItem(SLOT_EXPLOSION, GuiItems.named(
-                general.autoRegenOnExplosion ? "<green>" : "<red>",
+                general.autoRegenOnExplosion ? "<mint>" : "<coral>",
                 "explosion auto regen",
                 GuiHeads.EXPLOSION,
                 general.autoRegenOnExplosion ? "on  ·  click to disable" : "off  ·  click to enable",
                 "writes config.yml"));
         inv.setItem(SLOT_FIRE, GuiItems.named(
-                general.autoRegenOnFire ? "<green>" : "<red>",
+                general.autoRegenOnFire ? "<mint>" : "<coral>",
                 "fire auto regen",
                 GuiHeads.FIRE,
                 general.autoRegenOnFire ? "on  ·  click to disable" : "off  ·  click to enable"));
         inv.setItem(SLOT_PARTICLES, GuiItems.named(
-                particles.enabled ? "<green>" : "<red>",
+                particles.enabled ? "<mint>" : "<coral>",
                 "region dust",
                 GuiHeads.DUST,
                 particles.enabled ? "on  ·  outlines and corners" : "off"));
-        inv.setItem(SLOT_RELOAD, GuiItems.named("<gold>", "reload yaml", GuiHeads.RELOAD,
+        inv.setItem(SLOT_RELOAD, GuiItems.named("<iris>", "reload yaml", GuiHeads.RELOAD,
                 "re-read all config files"));
-        inv.setItem(SLOT_BACK, GuiItems.named("<gray>", "back", GuiHeads.BACK, "return to menu"));
+        inv.setItem(SLOT_BACK, GuiItems.named("<muted>", "back", GuiHeads.BACK, "return to menu"));
         return inv;
     }
 
@@ -67,13 +67,13 @@ public final class SettingsMenu {
             return;
         }
         if (!player.hasPermission("arenaregendx.reload") && !player.hasPermission("arenaregendx.admin")) {
-            player.sendMessage(ColorUtil.mini("<red>" + ColorUtil.smallCaps("missing permission")));
+            player.sendMessage(ColorUtil.mini("<coral>" + ColorUtil.smallCaps("missing permission")));
             return;
         }
         if (slot == SLOT_EXPLOSION) {
             final boolean next = !gm.configManager().general().autoRegenOnExplosion;
             gm.configManager().setAutoRegenOnExplosion(next);
-            player.sendMessage(ColorUtil.mini("<dark_gray>› <gold>"
+            player.sendMessage(ColorUtil.mini("<dim>› <iris>"
                     + ColorUtil.smallCaps("explosion auto-regen ")
                     + "<white>" + ColorUtil.smallCaps(next ? "on" : "off")));
             gm.openSettings(player);
@@ -82,7 +82,7 @@ public final class SettingsMenu {
         if (slot == SLOT_FIRE) {
             final boolean next = !gm.configManager().general().autoRegenOnFire;
             gm.configManager().setAutoRegenOnFire(next);
-            player.sendMessage(ColorUtil.mini("<dark_gray>› <gold>"
+            player.sendMessage(ColorUtil.mini("<dim>› <iris>"
                     + ColorUtil.smallCaps("fire auto-regen ")
                     + "<white>" + ColorUtil.smallCaps(next ? "on" : "off")));
             gm.openSettings(player);
@@ -92,7 +92,7 @@ public final class SettingsMenu {
             final boolean next = !gm.configManager().particles().enabled;
             gm.configManager().setParticlesEnabled(next);
             gm.plugin().selectionVisualizer().restart();
-            player.sendMessage(ColorUtil.mini("<dark_gray>› <aqua>"
+            player.sendMessage(ColorUtil.mini("<dim>› <ice>"
                     + ColorUtil.smallCaps("region dust ")
                     + "<white>" + ColorUtil.smallCaps(next ? "on" : "off")));
             gm.openSettings(player);
@@ -104,7 +104,7 @@ public final class SettingsMenu {
             final var p = gm.configManager().performance();
             gm.plugin().tpsMonitor().configure(p.maxBlockBudget, p.tpsFull, p.tpsThrottle, p.tpsCrawl, p.maxTickMillis);
             gm.plugin().selectionVisualizer().restart();
-            player.sendMessage(ColorUtil.mini("<dark_gray>› <green>"
+            player.sendMessage(ColorUtil.mini("<dim>› <mint>"
                     + ColorUtil.smallCaps("configuration reloaded")));
             gm.openSettings(player);
         }

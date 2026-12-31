@@ -35,6 +35,10 @@ public final class RestoreBenchmark extends JavaPlugin {
     private final String suffix = Long.toString(System.currentTimeMillis());
 
     @Override public void onEnable() {
+        if (Boolean.getBoolean("ardx.stress")) {
+            new FoliaStress(this).start();
+            return;
+        }
         if (!com.dravorax.arenaregendx.scheduler.ServerAccess.PAPER) {
             Bukkit.getScheduler().runTaskLater(this, () -> BukkitChecks.run(this), 40L);
             return;

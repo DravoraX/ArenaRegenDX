@@ -47,12 +47,12 @@ public final class ArenaManagerMenu {
                                            final int page) {
         final GuiManager.GuiHolder holder = new GuiManager.GuiHolder(GuiManager.GuiType.ARENA_MANAGER, page);
         final Inventory inv = Bukkit.createInventory(holder, 54, ColorUtil.mini(
-                "<dark_gray>› <aqua>" + ColorUtil.smallCaps("arenas") + " <dark_gray>‹"));
+                "<dim>› <ice>" + ColorUtil.smallCaps("arenas") + " <dim>‹"));
         holder.inventory(inv);
         GuiItems.frame(inv);
 
         inv.setItem(4, GuiItems.head(GuiHeads.ARENAS,
-                ColorUtil.named("<aqua>", "arenas"),
+                ColorUtil.named("<ice>", "arenas"),
                 List.of(ColorUtil.loreLine("click a head to open the editor"))));
 
         final List<Arena> arenas = new ArrayList<>(gm.arenaManager().all());
@@ -69,14 +69,14 @@ public final class ArenaManagerMenu {
         }
 
         if (safePage > 0) {
-            inv.setItem(SLOT_PREV, GuiItems.named("<aqua>", "previous", GuiHeads.BACK,
+            inv.setItem(SLOT_PREV, GuiItems.named("<ice>", "previous", GuiHeads.BACK,
                     "page " + safePage));
         }
-        inv.setItem(SLOT_PAGE, GuiItems.named("<gray>", "page " + (safePage + 1) + " / " + totalPages,
+        inv.setItem(SLOT_PAGE, GuiItems.named("<muted>", "page " + (safePage + 1) + " / " + totalPages,
                 GuiHeads.PAGE, total + " arenas"));
-        inv.setItem(SLOT_BACK, GuiItems.named("<gray>", "back", GuiHeads.BACK, "return to menu"));
+        inv.setItem(SLOT_BACK, GuiItems.named("<muted>", "back", GuiHeads.BACK, "return to menu"));
         if (safePage < totalPages - 1) {
-            inv.setItem(SLOT_NEXT, GuiItems.named("<aqua>", "next", GuiHeads.NEXT,
+            inv.setItem(SLOT_NEXT, GuiItems.named("<ice>", "next", GuiHeads.NEXT,
                     "page " + (safePage + 2)));
         }
         return inv;
@@ -92,7 +92,7 @@ public final class ArenaManagerMenu {
                 ? DATE_FMT.format(new Date(a.lastRegeneratedAt()))
                 : "never";
         return GuiItems.head(hash,
-                ColorUtil.named("<aqua>", a.name()),
+                ColorUtil.named("<ice>", a.name()),
                 List.of(
                         ColorUtil.loreLine("size  " + a.sizeX() + " × " + a.sizeY() + " × " + a.sizeZ()),
                         ColorUtil.loreLine("blocks  " + a.blockCount()),
@@ -100,7 +100,7 @@ public final class ArenaManagerMenu {
                         ColorUtil.loreLine("last regen  " + lastRegen),
                         ColorUtil.loreLine("status  " + a.status().name().toLowerCase()),
                         "",
-                        ColorUtil.named("<gold>", "click  ·  instant regen is inside")
+                        ColorUtil.named("<iris>", "click  ·  instant regen is inside")
                 ));
     }
 

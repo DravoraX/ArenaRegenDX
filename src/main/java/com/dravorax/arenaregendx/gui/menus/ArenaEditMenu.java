@@ -53,21 +53,21 @@ public final class ArenaEditMenu {
         final GuiManager.GuiHolder holder = new GuiManager.GuiHolder(
                 GuiManager.GuiType.ARENA_EDIT, 0, arenaName);
         final Inventory inv = Bukkit.createInventory(holder, 54, ColorUtil.mini(
-                "<dark_gray>› <aqua>" + ColorUtil.smallCaps(arenaName) + " <dark_gray>‹"));
+                "<dim>› <ice>" + ColorUtil.smallCaps(arenaName) + " <dim>‹"));
         holder.inventory(inv);
         GuiItems.frame(inv);
 
         if (arena == null) {
-            inv.setItem(22, GuiItems.named("<red>", "not found", GuiHeads.ARENA_ERROR,
+            inv.setItem(22, GuiItems.named("<coral>", "not found", GuiHeads.ARENA_ERROR,
                     "this arena was deleted"));
-            inv.setItem(SLOT_BACK, GuiItems.named("<gray>", "back", GuiHeads.BACK, "return to arenas"));
+            inv.setItem(SLOT_BACK, GuiItems.named("<muted>", "back", GuiHeads.BACK, "return to arenas"));
             return inv;
         }
 
         final int effectiveSpeed = RegenSpeed.resolve(
                 arena.regenSpeedPercent(), gm.configManager().performance().regenSpeedPercent);
         inv.setItem(4, GuiItems.head(GuiHeads.INFO,
-                ColorUtil.named("<aqua>", arena.name()),
+                ColorUtil.named("<ice>", arena.name()),
                 List.of(
                         ColorUtil.loreLine("size  " + arena.sizeX() + " × " + arena.sizeY() + " × " + arena.sizeZ()),
                         ColorUtil.loreLine("blocks  " + arena.blockCount()),
@@ -80,45 +80,45 @@ public final class ArenaEditMenu {
                         ColorUtil.loreLine("spawn  " + (arena.hasSpawn() ? "set" : "none"))
                 )));
 
-        inv.setItem(SLOT_INSTANT, GuiItems.named("<gold>", "instant regen", GuiHeads.INSTANT,
+        inv.setItem(SLOT_INSTANT, GuiItems.named("<iris>", "instant regen", GuiHeads.INSTANT,
                 "full snapshot  ·  fastest mode",
                 "uses arena speed  " + effectiveSpeed + "%",
                 "click to restore now"));
-        inv.setItem(SLOT_LAYER, GuiItems.named("<aqua>", "layer by layer", GuiHeads.LAYER,
+        inv.setItem(SLOT_LAYER, GuiItems.named("<ice>", "layer by layer", GuiHeads.LAYER,
                 "builds from the floor up",
                 "click to restore now"));
-        inv.setItem(SLOT_CHUNK, GuiItems.named("<aqua>", "chunk by chunk", GuiHeads.CHUNK,
+        inv.setItem(SLOT_CHUNK, GuiItems.named("<ice>", "chunk by chunk", GuiHeads.CHUNK,
                 "one chunk at a time",
                 "click to restore now"));
-        inv.setItem(SLOT_ANIMATED, GuiItems.named("<gold>", "animated", GuiHeads.ANIMATED,
+        inv.setItem(SLOT_ANIMATED, GuiItems.named("<iris>", "animated", GuiHeads.ANIMATED,
                 "expands from the centre",
                 "click to restore now"));
 
-        inv.setItem(SLOT_SPAWN, GuiItems.named("<aqua>", "set spawn", GuiHeads.SPAWN,
+        inv.setItem(SLOT_SPAWN, GuiItems.named("<ice>", "set spawn", GuiHeads.SPAWN,
                 "use your current location"));
-        inv.setItem(SLOT_AUTO_PLUS, GuiItems.named("<green>", "+ auto reset", GuiHeads.PLUS,
+        inv.setItem(SLOT_AUTO_PLUS, GuiItems.named("<mint>", "+ auto reset", GuiHeads.PLUS,
                 "add 60 seconds",
                 arena.autoResetInterval() > 0 ? arena.autoResetInterval() + "s" : "off"));
-        inv.setItem(SLOT_SPEED, GuiItems.named("<gold>", "regen speed", GuiHeads.INSTANT,
+        inv.setItem(SLOT_SPEED, GuiItems.named("<iris>", "regen speed", GuiHeads.INSTANT,
                 "arena  " + RegenSpeed.label(arena.regenSpeedPercent()),
                 "effective  " + effectiveSpeed + "%",
                 "click to cycle inherit/slow/normal/fast/max"));
-        inv.setItem(SLOT_AUTO_MINUS, GuiItems.named("<red>", "- auto reset", GuiHeads.MINUS,
+        inv.setItem(SLOT_AUTO_MINUS, GuiItems.named("<coral>", "- auto reset", GuiHeads.MINUS,
                 "remove 60 seconds",
                 arena.autoResetInterval() > 0 ? arena.autoResetInterval() + "s" : "off"));
         inv.setItem(SLOT_ASYNC, GuiItems.named(
-                "<green>",
+                "<mint>",
                 arena.asyncRegen() ? "layer by layer" : "instant",
                 arena.asyncRegen() ? GuiHeads.ON : GuiHeads.OFF,
                 "auto / explosion style",
                 "click to change"));
-        inv.setItem(SLOT_SAVE, GuiItems.named("<gold>", "save snapshot", GuiHeads.SAVE,
+        inv.setItem(SLOT_SAVE, GuiItems.named("<iris>", "save snapshot", GuiHeads.SAVE,
                 "capture the live region"));
-        inv.setItem(SLOT_PREVIEW, GuiItems.named("<aqua>", "preview dust", GuiHeads.PREVIEW,
-                "gold = walls that restore",
-                "red = exclusion volume"));
-        inv.setItem(SLOT_DELETE, GuiItems.named("<red>", "delete arena", GuiHeads.DELETE, "second click required"));
-        inv.setItem(SLOT_BACK, GuiItems.named("<gray>", "back", GuiHeads.BACK, "return to arenas"));
+        inv.setItem(SLOT_PREVIEW, GuiItems.named("<ice>", "preview dust", GuiHeads.PREVIEW,
+                "lilac = arena boundary",
+                "coral = protected area"));
+        inv.setItem(SLOT_DELETE, GuiItems.named("<coral>", "delete arena", GuiHeads.DELETE, "second click required"));
+        inv.setItem(SLOT_BACK, GuiItems.named("<muted>", "back", GuiHeads.BACK, "return to arenas"));
         return inv;
     }
 
@@ -142,35 +142,35 @@ public final class ArenaEditMenu {
             }
             case SLOT_AUTO_PLUS -> {
                 if (!player.hasPermission("arenaregendx.admin")) {
-                    player.sendMessage(ColorUtil.mini("<red>" + ColorUtil.smallCaps("missing permission")));
+                    player.sendMessage(ColorUtil.mini("<coral>" + ColorUtil.smallCaps("missing permission")));
                     return;
                 }
                 final int newTime = arena.autoResetInterval() + 60;
                 arena.setAutoResetInterval(newTime);
                 gm.arenaManager().saveArena(arena);
                 gm.plugin().autoResetManager().startCountdown(arena);
-                player.sendMessage(ColorUtil.mini("<dark_gray>› <gold>"
+                player.sendMessage(ColorUtil.mini("<dim>› <iris>"
                         + ColorUtil.smallCaps("auto-reset ") + "<white>" + newTime + "s"));
                 gm.openArenaEdit(player, arenaName);
             }
             case SLOT_SPEED -> {
                 if (!player.hasPermission("arenaregendx.admin") && !player.hasPermission("arenaregendx.regen")) {
-                    player.sendMessage(ColorUtil.mini("<red>" + ColorUtil.smallCaps("missing permission")));
+                    player.sendMessage(ColorUtil.mini("<coral>" + ColorUtil.smallCaps("missing permission")));
                     return;
                 }
                 arena.setRegenSpeedPercent(RegenSpeed.nextArenaPreset(arena.regenSpeedPercent()));
                 gm.arenaManager().saveArena(arena);
                 final int effective = RegenSpeed.resolve(
                         arena.regenSpeedPercent(), gm.configManager().performance().regenSpeedPercent);
-                player.sendMessage(ColorUtil.mini("<dark_gray>› <gold>"
+                player.sendMessage(ColorUtil.mini("<dim>› <iris>"
                         + ColorUtil.smallCaps("speed ")
                         + "<white>" + RegenSpeed.label(arena.regenSpeedPercent())
-                        + " <gray>(" + effective + "%)"));
+                        + " <muted>(" + effective + "%)"));
                 gm.openArenaEdit(player, arenaName);
             }
             case SLOT_AUTO_MINUS -> {
                 if (!player.hasPermission("arenaregendx.admin")) {
-                    player.sendMessage(ColorUtil.mini("<red>" + ColorUtil.smallCaps("missing permission")));
+                    player.sendMessage(ColorUtil.mini("<coral>" + ColorUtil.smallCaps("missing permission")));
                     return;
                 }
                 final int newTime = Math.max(0, arena.autoResetInterval() - 60);
@@ -181,34 +181,34 @@ public final class ArenaEditMenu {
                 } else {
                     gm.plugin().autoResetManager().startCountdown(arena);
                 }
-                player.sendMessage(ColorUtil.mini("<dark_gray>› <gold>"
+                player.sendMessage(ColorUtil.mini("<dim>› <iris>"
                         + ColorUtil.smallCaps("auto-reset ")
                         + "<white>" + (newTime > 0 ? newTime + "s" : ColorUtil.smallCaps("off"))));
                 gm.openArenaEdit(player, arenaName);
             }
             case SLOT_ASYNC -> {
                 if (!player.hasPermission("arenaregendx.admin")) {
-                    player.sendMessage(ColorUtil.mini("<red>" + ColorUtil.smallCaps("missing permission")));
+                    player.sendMessage(ColorUtil.mini("<coral>" + ColorUtil.smallCaps("missing permission")));
                     return;
                 }
                 arena.setAsyncRegen(!arena.asyncRegen());
                 gm.arenaManager().saveArena(arena);
-                player.sendMessage(ColorUtil.mini("<dark_gray>› <aqua>"
+                player.sendMessage(ColorUtil.mini("<dim>› <ice>"
                         + ColorUtil.smallCaps("auto mode ")
                         + "<white>" + ColorUtil.smallCaps(arena.asyncRegen() ? "layer by layer" : "instant")));
                 gm.openArenaEdit(player, arenaName);
             }
             case SLOT_SAVE -> {
                 if (!player.hasPermission("arenaregendx.save") && !player.hasPermission("arenaregendx.admin")) {
-                    player.sendMessage(ColorUtil.mini("<red>" + ColorUtil.smallCaps("missing permission")));
+                    player.sendMessage(ColorUtil.mini("<coral>" + ColorUtil.smallCaps("missing permission")));
                     return;
                 }
                 player.closeInventory();
-                player.sendMessage(ColorUtil.mini("<dark_gray>› <gold>"
-                        + ColorUtil.smallCaps("saving ") + "<aqua>" + arena.name()));
+                player.sendMessage(ColorUtil.mini("<dim>› <iris>"
+                        + ColorUtil.smallCaps("saving ") + "<ice>" + arena.name()));
                 gm.arenaManager().captureSnapshot(arena).thenAccept(meta -> {
                     gm.plugin().scheduler().runAtEntity(player, () -> player.sendMessage(ColorUtil.mini(
-                            "<dark_gray>› <green>" + ColorUtil.smallCaps("saved ") + "<aqua>#" + meta.snapshotId())));
+                            "<dim>› <mint>" + ColorUtil.smallCaps("saved ") + "<ice>#" + meta.snapshotId())));
                 }).exceptionally(t -> {
                     gm.plugin().scheduler().runAtEntity(player, () -> player.sendMessage(
                             "Snapshot save failed. " + t.getMessage()));
@@ -217,13 +217,11 @@ public final class ArenaEditMenu {
             }
             case SLOT_PREVIEW -> {
                 player.closeInventory();
-                gm.plugin().selectionVisualizer().showArenaPreview(player, arena);
-                player.sendMessage(ColorUtil.mini("<dark_gray>› <aqua>"
-                        + ColorUtil.smallCaps("showing arena outline")));
+                player.performCommand("ardx preview " + arena.name());
             }
             case SLOT_DELETE -> {
                 if (!player.hasPermission("arenaregendx.delete") && !player.hasPermission("arenaregendx.admin")) {
-                    player.sendMessage(ColorUtil.mini("<red>" + ColorUtil.smallCaps("missing permission")));
+                    player.sendMessage(ColorUtil.mini("<coral>" + ColorUtil.smallCaps("missing permission")));
                     return;
                 }
                 if (pendingDelete.remove(player.getUniqueId(), arena)) {
@@ -232,7 +230,7 @@ public final class ArenaEditMenu {
                         try {
                             gm.arenaManager().deleteArena(arena);
                             gm.plugin().scheduler().runAtEntity(player, () -> player.sendMessage(ColorUtil.mini(
-                                    "<red>" + ColorUtil.smallCaps("deleted ") + "<aqua>" + arena.name())));
+                                    "<coral>" + ColorUtil.smallCaps("deleted ") + "<ice>" + arena.name())));
                         } catch (final RuntimeException error) {
                             gm.plugin().scheduler().runAtEntity(player, () -> player.sendMessage(
                                     "Delete failed. " + error.getMessage()));
@@ -242,8 +240,8 @@ public final class ArenaEditMenu {
                     pendingDelete.put(player.getUniqueId(), arena);
                     // Reopening the menu would fire InventoryCloseEvent and clear confirmation.
                     player.getOpenInventory().getTopInventory().setItem(SLOT_DELETE,
-                            GuiItems.named("<red>", "click again", GuiHeads.DELETE, "this cannot be undone"));
-                    player.sendMessage(ColorUtil.mini("<dark_gray>› <red>"
+                            GuiItems.named("<coral>", "click again", GuiHeads.DELETE, "this cannot be undone"));
+                    player.sendMessage(ColorUtil.mini("<dim>› <coral>"
                             + ColorUtil.smallCaps("click delete again to confirm")));
                 }
             }
@@ -254,18 +252,18 @@ public final class ArenaEditMenu {
     private static void startRegen(@NotNull final GuiManager gm, @NotNull final Player player,
                                    @NotNull final Arena arena, @NotNull final RegenMode mode) {
         if (!player.hasPermission("arenaregendx.regen") && !player.hasPermission("arenaregendx.admin")) {
-            player.sendMessage(ColorUtil.mini("<red>" + ColorUtil.smallCaps("missing permission")));
+            player.sendMessage(ColorUtil.mini("<coral>" + ColorUtil.smallCaps("missing permission")));
             return;
         }
         player.closeInventory();
         if (arena.latestSnapshotId() <= 0) {
-            player.sendMessage(ColorUtil.mini("<red>" + ColorUtil.smallCaps("no snapshot. save first.")));
+            player.sendMessage(ColorUtil.mini("<coral>" + ColorUtil.smallCaps("no snapshot. save first.")));
             return;
         }
         final boolean safe = gm.configManager().general().safeModeDefault && !player.hasPermission("arenaregendx.bypass");
         gm.regenManager().regenSnapshot(arena.name(), mode, safe, 0L, player).exceptionally(t -> {
             gm.plugin().scheduler().runAtEntity(player, () -> player.sendMessage(ColorUtil.mini(
-                    "<red>" + ColorUtil.smallCaps("regen failed"))));
+                    "<coral>" + ColorUtil.smallCaps("regen failed"))));
             return null;
         });
     }

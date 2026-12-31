@@ -34,7 +34,7 @@ import org.jetbrains.annotations.NotNull;
 public final class SelectionWandListener implements Listener {
 
     private static final String WAND_DISPLAY_NAME =
-            "<dark_gray>[<gradient:#5eead4:#fbbf24>arena regen dx</gradient> <gray>wand<dark_gray>]";
+            "<gradient:#79E3FF:#BDA9FF>" + ColorUtil.smallCaps("selection wand") + "</gradient>";
 
     public static final String WAND_KEY_NAME = "selection_wand";
 
@@ -80,12 +80,12 @@ public final class SelectionWandListener implements Listener {
         final boolean pos1 = action == Action.LEFT_CLICK_BLOCK || action == Action.LEFT_CLICK_AIR;
         if (pos1) {
             selectionManager.setPos1(player, clicked.getLocation());
-            ColorUtil.selectionMessage(player, ColorUtil.mini("<green>Pos 1 <dark_gray>» <yellow>"
+            ColorUtil.selectionMessage(player, ColorUtil.mini("<mint>◆ " + ColorUtil.smallCaps("corner 1") + " <dim>· <white>"
                     + clicked.getX() + ", " + clicked.getY() + ", " + clicked.getZ()));
             playSound(player, sounds.selectPos1);
         } else {
             selectionManager.setPos2(player, clicked.getLocation());
-            ColorUtil.selectionMessage(player, ColorUtil.mini("<aqua>Pos 2 <dark_gray>» <yellow>"
+            ColorUtil.selectionMessage(player, ColorUtil.mini("<ice>◆ " + ColorUtil.smallCaps("corner 2") + " <dim>· <white>"
                     + clicked.getX() + ", " + clicked.getY() + ", " + clicked.getZ()));
             playSound(player, sounds.selectPos2);
         }
@@ -94,8 +94,9 @@ public final class SelectionWandListener implements Listener {
             final int dx = sel.max().getBlockX() - sel.min().getBlockX() + 1;
             final int dy = sel.max().getBlockY() - sel.min().getBlockY() + 1;
             final int dz = sel.max().getBlockZ() - sel.min().getBlockZ() + 1;
-            player.sendMessage(ColorUtil.mini("<dark_gray>» <gold>Selection <yellow>"
-                    + dx + "x" + dy + "x" + dz + " <gray>(" + ((long) dx * dy * dz) + " blocks)"));
+            player.sendMessage(ColorUtil.mini("<iris>◇ " + ColorUtil.smallCaps("selection") + "  <white>"
+                    + dx + " × " + dy + " × " + dz + "  <dim>·  <ice>"
+                    + String.format(java.util.Locale.ROOT, "%,d", (long) dx * dy * dz) + " <muted>blocks"));
         }
     }
 
@@ -137,10 +138,10 @@ public final class SelectionWandListener implements Listener {
         if (meta != null) {
             meta.setDisplayName(ColorUtil.mini(WAND_DISPLAY_NAME));
             meta.setLore(java.util.List.of(
-                    ColorUtil.mini("<green>Left click <dark_gray>» <white>position 1"),
-                    ColorUtil.mini("<aqua>Right click <dark_gray>» <white>position 2"),
-                    ColorUtil.mini("<gray>Gold dust box shows the selected volume."),
-                    ColorUtil.mini("<dark_gray>ArenaRegenDX <gray>· <yellow>DravoraX")
+                    ColorUtil.mini("<mint>◆ " + ColorUtil.smallCaps("left click") + "  <white>First corner"),
+                    ColorUtil.mini("<ice>◆ " + ColorUtil.smallCaps("right click") + "  <white>Second corner"),
+                    ColorUtil.mini("<muted>Lilac marks the selection boundary."),
+                    ColorUtil.mini("<dim>ArenaRegenDX <muted>· <yellow>DravoraX")
             ));
             meta.setUnbreakable(true);
             meta.addItemFlags(org.bukkit.inventory.ItemFlag.HIDE_ATTRIBUTES,

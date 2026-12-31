@@ -43,7 +43,11 @@ final class RegenFeedback {
         if (sentUpdate && now - lastUpdate < PROGRESS_INTERVAL) return;
         sentUpdate = true;
         lastUpdate = now;
-        final String status = ColorUtil.mini("<gold>" + arena.name() + " <dark_gray> · <white>" + task.progressLabel());
+        final int percent = Math.round(100 * task.progress());
+        final int filled = percent / 10;
+        final String status = ColorUtil.mini("<iris>" + arena.name() + "  <dim>·  <white>"
+                + ColorUtil.smallCaps(task.progressLabel()) + "  <ice>" + "┃".repeat(filled)
+                + "<dim>" + "┃".repeat(10 - filled) + "  <white>" + percent + "%");
         for (final Player player : plugin.getServer().getOnlinePlayers()) {
             plugin.scheduler().runAtEntity(player, () -> {
                 if (finished) return;
@@ -59,9 +63,9 @@ final class RegenFeedback {
     void finish(final boolean success, final RegenTask task, final long millis) {
         finished = true;
         if (!success || !plugin.isEnabled()) return;
-        final String message = ColorUtil.mini("<gold>" + arena.name() + " <green>is ready.");
-        final String details = message + ColorUtil.mini(" <gray>" + task.blocksApplied() + " applied, "
-                + task.blocksSkipped() + " skipped, " + task.blocksExcluded() + " excluded in " + millis + " ms.");
+        final String message = ColorUtil.mini("<mint>✓ " + ColorUtil.smallCaps("ready") + "  <dim>·  <iris>" + arena.name());
+        final String details = message + ColorUtil.mini("  <dim>·  <muted>" + task.blocksApplied() + " applied, "
+                + task.blocksSkipped() + " skipped, " + task.blocksExcluded() + " excluded  <dim>·  <ice>" + millis + " ms");
         plugin.scheduler().runGlobal(() -> {
             if (requester != null && !(requester instanceof Player)) requester.sendMessage(details);
             for (final Player player : plugin.getServer().getOnlinePlayers()) {

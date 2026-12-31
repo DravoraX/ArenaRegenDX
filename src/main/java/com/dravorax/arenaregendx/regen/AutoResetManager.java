@@ -151,7 +151,7 @@ public final class AutoResetManager {
         if (arena == null) return;
         final String timeStr = formatTime(seconds);
         if (plugin.configManager().performance().actionBarProgress) {
-            final String msg = ColorUtil.mini("<gold>" + arenaName + " <dark_gray> · <white>Reset in " + timeStr);
+            final String msg = ColorUtil.mini("<iris>" + arenaName + "  <dim>·  <muted>" + ColorUtil.smallCaps("reset in") + "  <ice>" + timeStr);
             arenaManager.forEachPlayerInArena(arena, player -> ColorUtil.actionBar(player, msg));
         }
         ArenaRegenDXPlugin.LOG.info("[AutoReset] {} will reset in {}.", arenaName, timeStr);

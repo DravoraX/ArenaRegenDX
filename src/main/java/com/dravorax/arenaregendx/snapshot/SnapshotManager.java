@@ -235,7 +235,7 @@ public final class SnapshotManager {
         return Math.min(MAX_FILE_BYTES, Runtime.getRuntime().maxMemory() / 4);
     }
 
-    private static long estimateBytes(final Snapshot snapshot) {
+    public static long estimateBytes(final Snapshot snapshot) {
         long bytes = (long) snapshot.blockCount() * Integer.BYTES;
         for (final String state : snapshot.uniqueBlockData()) bytes += 96L + 2L * state.length();
         for (final byte[] payload : snapshot.tileEntities().values()) bytes += 64L + payload.length;

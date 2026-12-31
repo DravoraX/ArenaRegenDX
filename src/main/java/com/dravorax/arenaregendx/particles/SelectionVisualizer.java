@@ -28,11 +28,12 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** Private wand and arena outlines. The solid arena and dashed exclusions have separate packet budgets. */
 public final class SelectionVisualizer {
-    private static final Particle.DustOptions FIRST = dust(125, 255, 139, 1.32f);
-    private static final Particle.DustOptions SECOND = dust(106, 225, 255, 1.32f);
-    private static final Particle.DustOptions ARENA = dust(255, 198, 81, 1.08f);
-    private static final Particle.DustOptions HIGHLIGHT = dust(255, 236, 178, 1.16f);
-    private static final Particle.DustOptions PROTECTED = dust(255, 107, 125, 1.18f);
+    private static final Particle.DustOptions FIRST = dust(114, 241, 193, 1.32f);
+    private static final Particle.DustOptions SECOND = dust(121, 227, 255, 1.32f);
+    private static final Particle.DustOptions ARENA = dust(189, 169, 255, 1.08f);
+    private static final Particle.DustOptions HIGHLIGHT = dust(234, 243, 255, 1.16f);
+    private static final Particle.DustOptions PROTECTED = dust(255, 131, 153, 1.18f);
+    private static final Particle.DustOptions GLINT = dust(143, 213, 255, 1.12f);
     private static final int BASE_LIMIT = 288;
     private static final int PROTECTED_LIMIT = 288;
     private static final long PREVIEW_MILLIS = 45_000L;
@@ -61,6 +62,7 @@ public final class SelectionVisualizer {
 
     public synchronized void restart() {
         stopRefresh();
+        if (!configManager.particles().enabled) previews.clear();
         start();
     }
 
@@ -68,6 +70,8 @@ public final class SelectionVisualizer {
         active.put(player.getUniqueId(), selection);
         if (refreshTask == null) start();
     }
+
+    public void clearSelections() { active.clear(); }
 
     public void hideSelection(@NotNull final Player player) {
         active.remove(player.getUniqueId());
@@ -105,7 +109,7 @@ public final class SelectionVisualizer {
     private void draw(final Player player, final UUID uuid, final Settings.ParticleSettings settings,
                       final int frame, final long now) {
         final View view = new View(player, player.getEyeLocation(), settings.viewDistanceBlocks, settings.borderDensity, frame);
-        final Selection selection = active.get(uuid);
+        final Selection selection = active.containsKey(uuid) ? plugin.selectionManager().getSelection(player) : null;
         if (selection != null) {
             final Budget base = new Budget(BASE_LIMIT);
             corner(view, selection.pos1, FIRST, false, base);
@@ -201,8 +205,10 @@ public final class SelectionVisualizer {
             final int steps = Math.max(1, (int) Math.ceil(edge.length / spacing));
             for (int i = 0; i <= steps && !budget.empty(); i++) {
                 if (dashed && i % 7 >= 4) continue;
-                final Particle.DustOptions color = dashed ? PROTECTED
-                        : view.frame >= 0 && ((i + view.frame) & 31) < 3 ? HIGHLIGHT : ARENA;
+                // Animate within the existing packet budget, with an ice-blue trail.
+                final int phase = (view.frame - i) & 31;
+                final Particle.DustOptions color = dashed ? PROTECTED : view.frame < 0 ? ARENA
+                        : phase < 2 ? HIGHLIGHT : phase < 6 ? GLINT : ARENA;
                 final double t = edge.length * i / steps;
                 view.point(color, edge.x + edge.dx * t, edge.y + edge.dy * t, edge.z + edge.dz * t, budget);
             }

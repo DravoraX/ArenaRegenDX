@@ -25,28 +25,15 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import com.dravorax.arenaregendx.scheduler.SchedulerProvider;
 
 /**
  * Manages the regeneration queue with adaptive TPS-based throttling.
  *
- * <h2>Queue model</h2>
- * <p>A single global repeating task (period = 1 tick) drives the queue. Each tick:</p>
- * <ol>
- *   <li>Read the adaptive block budget from {@link TPSMonitor#adaptiveBlockBudget()}.</li>
- *   <li>If a batch from the head task is in-flight, skip (wait for completion).</li>
- *   <li>Otherwise, dispatch a new batch of up to {@code budget} blocks from the head task.</li>
- *   <li>When the head task completes, pop it and start the next.</li>
- * </ol>
- *
- * <p>This guarantees the server thread is never overwhelmed: at most one batch
- * (≤ budget blocks) is in flight at any time, and the budget scales down
- * automatically as TPS drops.</p>
- *
- * <h2>Concurrency</h2>
- * <p>Only one task runs at a time (serial queue). Concurrent regeneration of
- * multiple arenas would compete for the same budget; serializing keeps TPS
- * stable. If parallelism is needed, multiple queues can be added later.</p>
- *
+ * Folia can advance distant instant restores on independent regions. Keep FIFO
+ * admission, one batch in flight per job and at most one decoded job on deck.
+ * Other platforms and ordered effects retain serial execution.
  * @author DravoraX
  * @since 1.0.0
  */
@@ -59,18 +46,18 @@ public final class RegenManager {
     private final ConfigManager configManager;
     private final SchedulerAdapter scheduler;
 
-    // Only the running restore and one staged restore may pin decoded snapshots.
+    // Cap parallel admission by decoded size as well as job count. A single
+    // oversized restore still runs alone, preserving support for large maps.
+    private static final long PARALLEL_BYTES = Math.min(128L << 20, Runtime.getRuntime().maxMemory() / 8);
     private record Request(Arena arena, RegenMode mode, boolean safe, boolean dirty, long snapshotId,
                            @Nullable CommandSender requester, UUID token, CompletableFuture<RegenTask> future) {}
     private final ConcurrentLinkedQueue<Request> waiting = new ConcurrentLinkedQueue<>();
     private final java.util.concurrent.atomic.AtomicBoolean loading = new java.util.concurrent.atomic.AtomicBoolean();
     private final ConcurrentLinkedQueue<ActiveJob> queue = new ConcurrentLinkedQueue<>();
 
-    /** Currently-executing job (null if idle). */
-    private volatile ActiveJob current;
-
-    /** True if a batch from {@link #current} is in-flight (awaiting completion). */
-    private volatile boolean batchInFlight = false;
+    // Only the global driver admits jobs. Region callbacks publish completion.
+    private final CopyOnWriteArrayList<ActiveJob> running = new CopyOnWriteArrayList<>();
+    private final boolean folia = SchedulerProvider.isFolia();
     private volatile boolean shuttingDown;
 
     /** All known active jobs (queue + current), keyed by job id, for status queries. */
@@ -120,50 +107,69 @@ public final class RegenManager {
      */
     private void tick() {
         if (shuttingDown) return;
+        if (!running.isEmpty()) running.removeIf(job -> job.task.isDone() && !job.batchInFlight);
         stageNext();
-        final ActiveJob active = current;
-        if (active != null && !active.task.isDone()) updateFeedback(active);
-        if (batchInFlight) return;
-        // Pop the next job once the current job and its batch have finished.
-        if (active != null && active.task.isDone()) {
-            current = null;
-        }
-        ActiveJob next = current;
-        if (next == null) {
-            next = queue.poll();
-            if (next == null) {
-                return; // queue empty
+        final ActiveJob head = queue.peek();
+        if (head != null && canAdmit(head) && queue.remove(head) && !head.task.isDone()) running.add(head);
+        if (running.isEmpty()) return;
+        final long nanos = tpsMonitor.adaptiveNanosBudget();
+        final var quota = running.size() > 1 ? new RegenTask.WorkerQuota(nanos) : null;
+        for (final ActiveJob job : running) {
+            if (job.task.isDone()) continue;
+            if (!job.started) {
+                job.started = true;
+                plugin.changeTracker().clear(job.arenaName);
             }
-            current = next;
+            updateFeedback(job);
+            if (!job.batchInFlight) dispatch(job, nanos, quota);
         }
-        // Dispatch the next batch.
-        batchInFlight = true;
-        final int speedPercent = Math.max(10, Math.min(500, next.speedPercent));
+    }
+
+    public int concurrencyLimit() {
+        return folia ? configManager.performance().concurrentArenas : 1;
+    }
+
+    private boolean canAdmit(final ActiveJob head) {
+        if (running.isEmpty()) return true;
+        if (running.size() >= concurrencyLimit() || !head.parallelSafe()) return false;
+        long bytes = head.bytes;
+        for (final ActiveJob active : running) {
+            bytes += active.bytes;
+            if (bytes > PARALLEL_BYTES || !active.parallelSafe() || head.sharedRegion.contains(active.token)
+                    || !separated(active.arena, head.arena)) return false;
+        }
+        return true;
+    }
+
+    // A conservative distance guard avoids overlapping block, decoration and
+    // evacuation work. Every chunk still goes through its owning scheduler.
+    static boolean separated(final Arena a, final Arena b) {
+        return !a.worldName().equalsIgnoreCase(b.worldName())
+                || (long) a.originX() + a.sizeX() + 512 <= b.originX()
+                || (long) b.originX() + b.sizeX() + 512 <= a.originX()
+                || (long) a.originZ() + a.sizeZ() + 512 <= b.originZ()
+                || (long) b.originZ() + b.sizeZ() + 512 <= a.originZ();
+    }
+
+    private void dispatch(final ActiveJob job, final long nanos, final @Nullable RegenTask.WorkerQuota quota) {
+        job.batchInFlight = true;
+        final int speedPercent = Math.max(10, Math.min(500, job.speedPercent));
         final double speedMul = speedPercent / 100.0;
         // Floor before multiply so slow presets actually reduce throughput.
         final int budget = Math.clamp(Math.round(tpsMonitor.adaptiveBlockBudget() * speedMul), 1, Integer.MAX_VALUE);
         final long nanoBudget = Math.max(50_000L, (long) (
-                tpsMonitor.adaptiveNanosBudget() * Math.min(1.0, speedMul)));
-        final ActiveJob job = next;
-        if (!job.started) {
-            job.started = true;
-            if (!job.task.isDone()) {
-                plugin.changeTracker().clear(job.arenaName);
-                updateFeedback(job);
-            }
-        }
+                nanos * Math.min(1.0, speedMul)));
         try {
-            job.task.applyBatch(budget, nanoBudget, () -> batchInFlight = false);
+            job.task.applyBatch(budget, nanoBudget, quota, () -> job.batchInFlight = false);
         } catch (final Throwable t) {
             ArenaRegenDXPlugin.LOG.error("Regen batch dispatch failed for job {}", job.id, t);
-            batchInFlight = false;
+            job.batchInFlight = false;
             job.task.markFailed(t);
             if (!job.future.isDone()) {
                 job.future.completeExceptionally(t);
             }
             allJobs.remove(job.id);
             starting.remove(job.arenaName.toLowerCase(java.util.Locale.ROOT), job.token);
-            current = null;
         }
     }
 
@@ -293,11 +299,12 @@ public final class RegenManager {
                         staged.complete(null);
                         return;
                     }
+                    final long bytes = SnapshotManager.estimateBytes(snapshot);
                     final var origin = new org.bukkit.Location(world, arena.originX(), arena.originY(), arena.originZ());
                     scheduler.runAtLocation(origin, () -> {
                         try {
                             enqueueLoaded(arena, world, snapshot, request.mode(), request.safe(), request.dirty(),
-                                    exclusions, key, token, request.future(), request.requester());
+                                    exclusions, key, token, request.future(), request.requester(), bytes);
                             staged.complete(null);
                         } catch (final Throwable failure) {
                             staged.completeExceptionally(failure);
@@ -322,7 +329,7 @@ public final class RegenManager {
                                @NotNull final String key,
                                @NotNull final UUID token,
                                @NotNull final CompletableFuture<RegenTask> future,
-                               @Nullable final CommandSender requester) {
+                               @Nullable final CommandSender requester, final long bytes) {
         synchronized (arena) {
             if (shuttingDown || !token.equals(starting.get(key)) || arenaManager.getArena(arena.name()) != arena) {
                 starting.remove(key, token);
@@ -355,7 +362,16 @@ public final class RegenManager {
                     task.setSpawn(new org.bukkit.Location(world, arena.spawnX(), arena.spawnY(), arena.spawnZ(),
                             arena.spawnYaw(), arena.spawnPitch()));
                 }
-                final ActiveJob job = new ActiveJob(UUID.randomUUID(), arena.name(), task, future, feedback, token, speedPercent);
+                final ActiveJob job = new ActiveJob(UUID.randomUUID(), arena, task, future, feedback, token, speedPercent, bytes);
+                // This callback already runs at the new origin. Folia can merge distant
+                // areas into one tick region. Such jobs would only compete for the same worker.
+                if (folia && job.parallelSafe()) {
+                    for (final ActiveJob other : allJobs.values()) {
+                        if (world.getName().equals(other.arena.worldName()) &&
+                                org.bukkit.Bukkit.isOwnedByCurrentRegion(world, other.arena.originX() >> 4,
+                                        other.arena.originZ() >> 4)) job.sharedRegion.add(other.token);
+                    }
+                }
                 allJobs.put(job.id, job);
                 queue.add(job);
                 ArenaRegenDXPlugin.LOG.info("Queued regen '{}' mode={} speed={}%", arena.name(), mode, speedPercent);
@@ -442,7 +458,7 @@ public final class RegenManager {
      * @return the number of jobs waiting in the queue (excluding the running one).
      */
     public int queueSize() {
-        return Math.max(0, activeCount() - (isRegenerating() ? 1 : 0));
+        return Math.max(0, activeCount() - runningCount());
     }
 
     /**
@@ -483,8 +499,13 @@ public final class RegenManager {
      * @return true if a regeneration is currently running.
      */
     public boolean isRegenerating() {
-        final ActiveJob active = current;
-        return active != null && !active.task.isDone();
+        return runningCount() != 0;
+    }
+
+    public int runningCount() {
+        int count = 0;
+        for (final ActiveJob job : running) if (!job.task.isDone()) count++;
+        return count;
     }
 
     public boolean isRegenerating(@NotNull final String arenaName) {
@@ -519,7 +540,7 @@ public final class RegenManager {
         pendingFutures.clear();
         waiting.clear();
         queue.clear();
-        current = null;
+        running.clear();
         ArenaRegenDXPlugin.LOG.info("Regeneration queue shut down.");
     }
 
@@ -534,15 +555,25 @@ public final class RegenManager {
         final RegenFeedback feedback;
         final UUID token;
         final int speedPercent;
+        final Arena arena;
+        final java.util.Set<UUID> sharedRegion = new java.util.HashSet<>();
+        final long bytes;
+        volatile boolean batchInFlight;
         boolean started;
 
-        ActiveJob(final UUID id, final String arenaName, final RegenTask task,
+        boolean parallelSafe() {
+            return task.mode() == RegenMode.INSTANT && !task.dirtyMode() && !arena.hasSpawn();
+        }
+
+        ActiveJob(final UUID id, final Arena arena, final RegenTask task,
                   final CompletableFuture<RegenTask> future,
                   final RegenFeedback feedback,
                   final UUID token,
-                  final int speedPercent) {
+                  final int speedPercent, final long bytes) {
             this.id = id;
-            this.arenaName = arenaName;
+            this.arenaName = arena.name();
+            this.arena = arena;
+            this.bytes = bytes;
             this.task = task;
             this.future = future;
             this.feedback = feedback;

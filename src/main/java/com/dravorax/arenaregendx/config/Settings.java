@@ -84,6 +84,7 @@ public final class Settings {
         public final boolean dirtyTracking;
         public final double dirtyFullThreshold;
         public final int parallelChunks;
+        public final int concurrentArenas;
         public final boolean nmsWrites;
         public final boolean nbtTiles;
         public final boolean actionBarProgress;
@@ -97,7 +98,7 @@ public final class Settings {
                                     final boolean autoMatchRegen, final int regenCountdownSeconds,
                                     final double maxTickMillis, final boolean deltaSkip,
                                     final boolean skipUnchangedTiles, final boolean dirtyTracking,
-                                    final double dirtyFullThreshold, final int parallelChunks,
+                                    final double dirtyFullThreshold, final int parallelChunks, final int concurrentArenas,
                                     final boolean nmsWrites, final boolean nbtTiles,
                                     final boolean actionBarProgress, final int regenSpeedPercent) {
             this.maxBlockBudget = maxBlockBudget;
@@ -116,6 +117,7 @@ public final class Settings {
             this.dirtyTracking = dirtyTracking;
             this.dirtyFullThreshold = dirtyFullThreshold;
             this.parallelChunks = parallelChunks;
+            this.concurrentArenas = concurrentArenas;
             this.nmsWrites = nmsWrites;
             this.nbtTiles = nbtTiles;
             this.actionBarProgress = actionBarProgress;
@@ -140,6 +142,7 @@ public final class Settings {
                     c.getBoolean("dirty-tracking", true),
                     c.getDouble("dirty-full-threshold", 0.35),
                     Math.clamp(c.getInt("parallel-chunks", 4), 1, 32),
+                    Math.clamp(c.getInt("folia-concurrent-arenas", 4), 1, 4),
                     c.getBoolean("nms-writes", true),
                     c.getBoolean("nbt-tiles", true),
                     c.isSet("action-bar-progress") ? c.getBoolean("action-bar-progress") : c.getBoolean("progress-bar", true),

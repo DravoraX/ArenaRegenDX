@@ -41,35 +41,36 @@ public final class MainMenu {
     public static @NotNull Inventory build(@NotNull final GuiManager gm, @NotNull final Player player) {
         final GuiManager.GuiHolder holder = new GuiManager.GuiHolder(GuiManager.GuiType.MAIN, 0);
         final Inventory inv = Bukkit.createInventory(holder, 54, ColorUtil.mini(
-                "<dark_gray>› " + GuiItems.BRAND + " <dark_gray>‹"));
+                "<dim>› " + GuiItems.BRAND + " <dim>‹"));
         holder.inventory(inv);
 
         GuiItems.frame(inv);
 
         inv.setItem(4, GuiItems.head(GuiHeads.LOGO, GuiItems.BRAND, java.util.List.of(
-                ColorUtil.loreLine("snapshot  ·  restore  ·  dust"),
-                ColorUtil.loreLine("paper & folia  1.21+")
+                ColorUtil.loreLine("arenas  " + gm.arenaManager().count()),
+                ColorUtil.loreLine("restoring  " + gm.regenManager().runningCount()),
+                ColorUtil.loreLine("waiting  " + gm.regenManager().queueSize())
         )));
 
-        inv.setItem(SLOT_ARENAS, GuiItems.named("<aqua>", "arenas", GuiHeads.ARENAS,
+        inv.setItem(SLOT_ARENAS, GuiItems.named("<ice>", "arenas", GuiHeads.ARENAS,
                 "browse every saved region",
                 "click an arena to edit it"));
-        inv.setItem(SLOT_CREATE, GuiItems.named("<gold>", "create", GuiHeads.CREATE,
+        inv.setItem(SLOT_CREATE, GuiItems.named("<iris>", "create", GuiHeads.CREATE,
                 "take the selection wand",
-                "left = pos 1    right = pos 2"));
-        inv.setItem(SLOT_RESTORE, GuiItems.named("<aqua>", "restore", GuiHeads.RESTORE,
+                "left click · first corner / right click · second"));
+        inv.setItem(SLOT_RESTORE, GuiItems.named("<ice>", "restore", GuiHeads.RESTORE,
                 "open an arena, then pick a mode",
-                "instant lives on the editor"));
-        inv.setItem(SLOT_PERFORMANCE, GuiItems.named("<aqua>", "performance", GuiHeads.PERFORMANCE,
+                "choose instant for the fastest reset"));
+        inv.setItem(SLOT_PERFORMANCE, GuiItems.named("<ice>", "performance", GuiHeads.PERFORMANCE,
                 "tps, queue, memory"));
-        inv.setItem(SLOT_SETTINGS, GuiItems.named("<gold>", "settings", GuiHeads.SETTINGS,
+        inv.setItem(SLOT_SETTINGS, GuiItems.named("<iris>", "settings", GuiHeads.SETTINGS,
                 "explosion auto-regen",
                 "fire, dust, reload"));
-        inv.setItem(SLOT_HELP, GuiItems.named("<aqua>", "help", GuiHeads.HELP,
-                "commands and dust colours"));
-        inv.setItem(SLOT_STATUS, GuiItems.named("<gray>", "status", GuiHeads.STATUS,
+        inv.setItem(SLOT_HELP, GuiItems.named("<ice>", "help", GuiHeads.HELP,
+                "commands and border colours"));
+        inv.setItem(SLOT_STATUS, GuiItems.named("<muted>", "status", GuiHeads.STATUS,
                 "print live stats in chat"));
-        inv.setItem(SLOT_BACK, GuiItems.named("<gray>", "close", GuiHeads.BACK,
+        inv.setItem(SLOT_BACK, GuiItems.named("<muted>", "close", GuiHeads.BACK,
                 "close this menu"));
 
         return inv;
@@ -85,7 +86,7 @@ public final class MainMenu {
             case SLOT_PERFORMANCE -> gm.openPerformance(player);
             case SLOT_SETTINGS -> {
                 if (!player.hasPermission("arenaregendx.reload") && !player.hasPermission("arenaregendx.admin")) {
-                    player.sendMessage(ColorUtil.mini("<red>" + ColorUtil.smallCaps("missing permission")));
+                    player.sendMessage(ColorUtil.mini("<coral>" + ColorUtil.smallCaps("missing permission")));
                     return;
                 }
                 gm.openSettings(player);

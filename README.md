@@ -1,9 +1,9 @@
 # ArenaRegenDX
 
-Arena snapshot and restore for **Folia, Paper, Spigot and CraftBukkit**, targeting Minecraft **1.21.11 through 26.3**. See [tested builds and timings](BENCHMARKS.md).
+Arena snapshot and restore for **Folia, Paper, Spigot and CraftBukkit**, targeting Minecraft **1.21.11 through 26.3**. See the [2.4.0 Folia stress test](STRESS.md) and [2.3.0 platform tests](BENCHMARKS.md).
 
 **Author:** DravoraX  
-**Version:** 2.3.0
+**Version:** 2.4.0
 
 **License:** Licensed exclusively to DravoraX. All rights reserved.
 
@@ -13,18 +13,18 @@ Arena snapshot and restore for **Folia, Paper, Spigot and CraftBukkit**, targeti
 
 Capture a cuboid (a duel pit, a whole warzone, a practice map), then restore it after a match with a configurable time budget.
 
-Exclusion zones preserve areas such as a spawn island. Select and create the arena, then select the spawn and run `/ardx exclude add warzone spawn`. A solid gold outline marks the arena. Dashed coral outlines mark protected areas.
+Exclusion zones preserve areas such as a spawn island. Select and create the arena, then select the spawn and run `/ardx exclude add warzone spawn`. A solid lilac outline marks the arena. Dashed coral outlines mark protected areas.
 
 ## Quick start
 
 ```text
 /ardx wand                         get the selection wand
-left-click / right-click           pos 1 (lime) and pos 2 (aqua)
-                                   a solid gold outline shows the selection
+left-click / right-click           pos 1 (mint) and pos 2 (sky blue)
+                                   a solid lilac outline shows the selection
 /ardx create warzone               snapshot the selection
 /ardx wand                         select the spawn in the middle
 /ardx exclude add warzone spawn    that volume will never restore
-/ardx exclude show warzone         solid gold = arena, dashed coral = protected
+/ardx exclude show warzone         solid lilac = arena, dashed coral = protected
 ... fight ...
 /ardx regen warzone                restore the warzone, leave spawn
 ```
@@ -32,7 +32,16 @@ left-click / right-click           pos 1 (lime) and pos 2 (aqua)
 Sphere around you: `/ardx exclude sphere warzone spawn 16`  
 Vertical column: `/ardx exclude cylinder warzone spawn 12`
 
-## Upgrading to 2.3.0
+## Folia concurrency
+
+On Folia, independent instant resets can run together. The default `folia-concurrent-arenas: 4` in `performance.yml` caps concurrent jobs. Set it to 1 to force serial resets. `/ardx status` and the performance menu show running and queued counts. See the [eight-player stress test](STRESS.md) for measured TPS, completion times and heap retention.
+
+- New requests enter in FIFO order. A job at the front can hold up later ones. The driver stages one additional snapshot.
+- Concurrent restores require different worlds or at least a 512-block gap on X or Z. Origins already sharing the same Folia region at admission stay serial. Folia can merge and split regions, so each chunk still runs on its owner.
+- Jobs with spawn transfers, dirty-only restores, ordered effects and nearby arenas run alone. Paper, Spigot and CraftBukkit run one reset at a time.
+- Each active job has a check limit. Concurrent jobs dispatched together share an adaptive time allowance per worker. Chunk loads and individual world calls may overshoot. The estimated total size of snapshots admitted for parallel work is capped at 128 MiB or one eighth of the heap, whichever is smaller. A single larger restore can still run alone.
+
+## Upgrading to 2.4.0
 
 Replace the old plugin JAR while the server is stopped. Keep the snapshots and configuration. Use the Java version required by your server. The 26.3 tests used Java 25.
 
@@ -48,7 +57,7 @@ Replace the old plugin JAR while the server is stopped. Keep the snapshots and c
 - Dirty-voxel tracking for diagnostics. Built-in restores check the full arena and skip unchanged block data.
 - Resumable block and time budgets for chunk, layer and animated restores
 - Folia runs chunk work on the owning region and follows moving players through their entity schedulers
-- A FIFO queue stages one snapshot ahead of the running restore. Queued requests reserve their arena without loading every snapshot
+- Queued requests reserve their arena without loading every snapshot
 - A spatial index narrows damage and tracking events to nearby arenas in the same world
 - Tile entities use snapshot NBT by default, with a Bukkit fallback for supported tile types
 - Display entities (item / block / text) plus armor stands, frames, paintings
@@ -56,7 +65,7 @@ Replace the old plugin JAR while the server is stopped. Keep the snapshots and c
 - `/ardx cancel` during a restore, action-bar progress and one completion message per player
 - Exact chunk-section skips when a uniform snapshot section still matches the live world
 
-Reset countdowns and progress appear above the hotbar. Players in the arena and the operator who requested a successful restore receive one readiness message. Set `action-bar-progress: false` in `performance.yml` to hide progress.
+Reset countdowns and a segmented progress bar appear above the hotbar on supported servers. Players in the arena and the operator who requested a successful restore receive one readiness message. Set `action-bar-progress: false` in `performance.yml` to hide progress.
 
 ## Performance settings
 
@@ -105,7 +114,7 @@ New captures record the world UUID and arena origin. Existing version 1 snapshot
 gradlew.bat jar
 ```
 
-Output: `build/libs/ArenaRegenDX-2.3.0.jar`
+Output: `build/libs/ArenaRegenDX-2.4.0.jar`
 
 Requires JDK 21. Run `gradlew.bat check` to verify snapshot versions, compression modes, malformed data handling, section boundaries, arena lookups and dirty tracking.
 

@@ -43,7 +43,7 @@ public final class Banner {
         log.info("  ║                       ██████╔╝██╔╝ ██╗                   ║");
         log.info("  ║                       ╚═════╝ ╚═╝  ╚═╝                   ║");
         log.info("  ║                                                          ║");
-        log.info("  ║     snapshot · restore · dust          v2.3.0            ║");
+        log.info("  ║     snapshot · restore · dust          v2.4.0            ║");
         log.info("  ║     paper / folia 1.21+                dravorax          ║");
         log.info("  ╚══════════════════════════════════════════════════════════╝");
         log.info("");

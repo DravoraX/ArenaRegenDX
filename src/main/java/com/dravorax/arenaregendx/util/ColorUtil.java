@@ -70,17 +70,33 @@ public final class ColorUtil {
         // utility class
     }
 
+    // Keep one palette for menus, commands and action bars. Bukkit receives the
+    // same RGB values via legacy section codes when Adventure is unavailable.
+    private static String theme(String input) {
+        return input.replace("<iris>", "<#BDA9FF>").replace("<ice>", "<#79E3FF>")
+                .replace("<mint>", "<#72F1C1>").replace("<coral>", "<#FF8399>")
+                .replace("<muted>", "<#A8B6CE>").replace("<dim>", "<#687896>");
+    }
+
+    private static String legacyRgb(final String hex) {
+        final StringBuilder result = new StringBuilder("§x");
+        for (int i = 1; i < 7; i++) result.append('§').append(hex.charAt(i));
+        return result.toString();
+    }
+
     public static @NotNull String mini(@Nullable final String input) {
         if (input == null || input.isEmpty()) return "";
-        if (ServerAccess.PAPER) return PaperText.render(input);
-        return TAG.matcher(input).replaceAll(match -> {
+        final String styled = theme(input);
+        if (ServerAccess.PAPER) return PaperText.render(styled);
+        return TAG.matcher(styled).replaceAll(match -> {
             final String tag = match.group(1);
             if (tag.startsWith("/")) return "§r";
-            if (tag.startsWith("gradient:")) return "§6";
+            if (tag.startsWith("gradient:#") && tag.length() >= 16) return legacyRgb(tag.substring(9, 16));
+            if (tag.startsWith("#") && tag.length() == 7) return legacyRgb(tag);
             try {
                 return org.bukkit.ChatColor.valueOf(tag.toUpperCase(java.util.Locale.ROOT)).toString();
             } catch (final IllegalArgumentException unknown) {
-                return "";
+                return java.util.regex.Matcher.quoteReplacement(match.group());
             }
         });
     }
@@ -148,7 +164,11 @@ public final class ColorUtil {
     }
 
     public static @NotNull String loreLine(@NotNull final String text) {
-        return "<gray>" + smallCaps(text);
+        final int split = text.indexOf("  ");
+        if (split > 0) {
+            return "<muted>" + smallCaps(text.substring(0, split)) + "  <white>" + text.substring(split + 2);
+        }
+        return "<muted>" + text;
     }
 
     /**

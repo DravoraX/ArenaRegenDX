@@ -50,11 +50,16 @@ public final class ArenaSelectionManager implements Listener {
         this.visualizer = visualizer;
     }
 
+    private Selection currentOrNew(Player player) {
+        final Selection existing = getSelection(player);
+        return existing != null ? existing : selections.computeIfAbsent(player.getUniqueId(), k -> new Selection());
+    }
+
     /**
      * Set position 1 for a player.
      */
     public void setPos1(@NotNull final Player player, @NotNull final Location location) {
-        final Selection sel = selections.computeIfAbsent(player.getUniqueId(), k -> new Selection());
+        final Selection sel = currentOrNew(player);
         sel.pos1 = location.clone();
         sel.lastUpdate = System.currentTimeMillis();
         visualizer.showSelection(player, sel);
@@ -64,7 +69,7 @@ public final class ArenaSelectionManager implements Listener {
      * Set position 2 for a player.
      */
     public void setPos2(@NotNull final Player player, @NotNull final Location location) {
-        final Selection sel = selections.computeIfAbsent(player.getUniqueId(), k -> new Selection());
+        final Selection sel = currentOrNew(player);
         sel.pos2 = location.clone();
         sel.lastUpdate = System.currentTimeMillis();
         visualizer.showSelection(player, sel);
@@ -105,6 +110,7 @@ public final class ArenaSelectionManager implements Listener {
      */
     public void clearAll() {
         selections.clear();
+        visualizer.clearSelections();
     }
 
     @EventHandler(priority = EventPriority.MONITOR)

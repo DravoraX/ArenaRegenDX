@@ -1,0 +1,13 @@
+plugin,case,round,completed_resets,live_heap_bytes,plugin_classes_shallow_bytes,retained_restore_objects
+2.3.0,separate,0,4,397129576,2720,0
+2.3.0,separate,3,16,397547608,2720,0
+2.3.0,separate,6,28,397823008,2720,0
+2.4.0,separate,0,4,397050944,2760,0
+2.4.0,separate,9,40,397771936,2760,0
+2.4.0,separate,18,76,398400448,2760,0
+2.4.0,shared,0,4,396699368,2744,0
+2.4.0,shared,1,8,396876808,2744,0
+2.4.0,shared,2,12,396886448,2744,0
+2.4.0,walking,0,4,403215896,2760,0
+2.4.0,walking,3,16,401368736,2760,0
+2.4.0,walking,6,28,401229104,2760,0

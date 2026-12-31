@@ -28,7 +28,7 @@ public final class PerformanceMenu {
     public static @NotNull Inventory build(@NotNull final GuiManager gm, @NotNull final Player player) {
         final GuiManager.GuiHolder holder = new GuiManager.GuiHolder(GuiManager.GuiType.PERFORMANCE, 0);
         final Inventory inv = Bukkit.createInventory(holder, 54, ColorUtil.mini(
-                "<dark_gray>› <aqua>" + ColorUtil.smallCaps("performance") + " <dark_gray>‹"));
+                "<dim>› <ice>" + ColorUtil.smallCaps("performance") + " <dim>‹"));
         holder.inventory(inv);
         GuiItems.frame(inv);
 
@@ -41,46 +41,46 @@ public final class PerformanceMenu {
         final int effectiveBudget = Math.max(64, (int) (tps.adaptiveBlockBudget() * (speed / 100.0)));
 
         inv.setItem(4, GuiItems.head(GuiHeads.PERFORMANCE,
-                ColorUtil.named("<aqua>", "performance"),
+                ColorUtil.named("<ice>", "performance"),
                 java.util.List.of(
                         ColorUtil.loreLine("re-open this menu to refresh"),
                         ColorUtil.loreLine("global speed  " + RegenSpeed.label(speed))
                 )));
 
-        inv.setItem(20, GuiItems.named("<aqua>", "tps", GuiHeads.TPS,
+        inv.setItem(20, GuiItems.named("<ice>", "tps", GuiHeads.TPS,
                 "now  " + String.format("%.2f", tps.currentTPS()),
                 "5m  " + String.format("%.2f", tps.tps5m()),
                 "15m  " + String.format("%.2f", tps.tps15m())));
-        inv.setItem(22, GuiItems.named("<gold>", "budget", GuiHeads.QUEUE,
+        inv.setItem(22, GuiItems.named("<iris>", "budget", GuiHeads.QUEUE,
                 "adaptive  " + tps.adaptiveBlockBudget() + " / tick",
                 "with speed  " + effectiveBudget + " / tick",
                 "avg tick  " + String.format("%.2f", tps.averageTickTimeMs()) + "ms"));
-        inv.setItem(24, GuiItems.named("<aqua>", "queue", GuiHeads.QUEUE,
+        inv.setItem(24, GuiItems.named("<ice>", "queue", GuiHeads.QUEUE,
                 "queued  " + gm.regenManager().queueSize(),
-                "running  " + (gm.regenManager().isRegenerating() ? "yes" : "no"),
-                "jobs  " + gm.regenManager().activeCount()));
+                "running  " + gm.regenManager().runningCount(),
+                "concurrency limit  " + gm.regenManager().concurrencyLimit()));
 
-        inv.setItem(SLOT_SPEED_MINUS, GuiItems.named("<red>", "slower", GuiHeads.MINUS,
+        inv.setItem(SLOT_SPEED_MINUS, GuiItems.named("<coral>", "slower", GuiHeads.MINUS,
                 "global restore speed -20%",
                 "current  " + speed + "%"));
-        inv.setItem(SLOT_SPEED, GuiItems.named("<gold>", "regen speed", GuiHeads.INSTANT,
+        inv.setItem(SLOT_SPEED, GuiItems.named("<iris>", "regen speed", GuiHeads.INSTANT,
                 "global  " + RegenSpeed.label(speed),
                 "click to cycle slow/normal/fast/max",
                 "effective budget  " + effectiveBudget));
-        inv.setItem(SLOT_SPEED_PLUS, GuiItems.named("<green>", "faster", GuiHeads.PLUS,
+        inv.setItem(SLOT_SPEED_PLUS, GuiItems.named("<mint>", "faster", GuiHeads.PLUS,
                 "global restore speed +20%",
                 "current  " + speed + "%"));
 
-        inv.setItem(39, GuiItems.named("<aqua>", "arenas", GuiHeads.ARENAS,
+        inv.setItem(39, GuiItems.named("<ice>", "arenas", GuiHeads.ARENAS,
                 "loaded  " + gm.arenaManager().count()));
-        inv.setItem(40, GuiItems.named("<gold>", "memory", GuiHeads.MEMORY,
+        inv.setItem(40, GuiItems.named("<iris>", "memory", GuiHeads.MEMORY,
                 "used  " + usedMb + " mb",
                 "max  " + maxMb + " mb"));
-        inv.setItem(41, GuiItems.named("<gray>", "runtime", GuiHeads.INFO,
+        inv.setItem(41, GuiItems.named("<muted>", "runtime", GuiHeads.INFO,
                 gm.plugin().scheduler().implementationName(),
                 "java  " + System.getProperty("java.version")));
 
-        inv.setItem(SLOT_BACK, GuiItems.named("<gray>", "back", GuiHeads.BACK, "return to menu"));
+        inv.setItem(SLOT_BACK, GuiItems.named("<muted>", "back", GuiHeads.BACK, "return to menu"));
         return inv;
     }
 
@@ -90,13 +90,13 @@ public final class PerformanceMenu {
             return;
         }
         if (!player.hasPermission("arenaregendx.admin") && !player.hasPermission("arenaregendx.reload")) {
-            player.sendMessage(ColorUtil.mini("<red>" + ColorUtil.smallCaps("missing permission")));
+            player.sendMessage(ColorUtil.mini("<coral>" + ColorUtil.smallCaps("missing permission")));
             return;
         }
         final int current = gm.configManager().performance().regenSpeedPercent;
         if (slot == SLOT_SPEED_MINUS) {
             gm.configManager().setRegenSpeedPercent(Math.max(10, current - 20));
-            player.sendMessage(ColorUtil.mini("<dark_gray>› <gold>"
+            player.sendMessage(ColorUtil.mini("<dim>› <iris>"
                     + ColorUtil.smallCaps("global speed ")
                     + "<white>" + gm.configManager().performance().regenSpeedPercent + "%"));
             gm.openPerformance(player);
@@ -104,7 +104,7 @@ public final class PerformanceMenu {
         }
         if (slot == SLOT_SPEED_PLUS) {
             gm.configManager().setRegenSpeedPercent(Math.min(500, current + 20));
-            player.sendMessage(ColorUtil.mini("<dark_gray>› <gold>"
+            player.sendMessage(ColorUtil.mini("<dim>› <iris>"
                     + ColorUtil.smallCaps("global speed ")
                     + "<white>" + gm.configManager().performance().regenSpeedPercent + "%"));
             gm.openPerformance(player);
@@ -112,7 +112,7 @@ public final class PerformanceMenu {
         }
         if (slot == SLOT_SPEED) {
             gm.configManager().setRegenSpeedPercent(RegenSpeed.nextGlobalPreset(current));
-            player.sendMessage(ColorUtil.mini("<dark_gray>› <gold>"
+            player.sendMessage(ColorUtil.mini("<dim>› <iris>"
                     + ColorUtil.smallCaps("global speed ")
                     + "<white>" + RegenSpeed.label(gm.configManager().performance().regenSpeedPercent)));
             gm.openPerformance(player);

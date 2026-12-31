@@ -98,6 +98,30 @@ public final class RegenTask {
     private final int totalBlocks;
     private final int dirtySize;
     private boolean applying;
+    private @Nullable WorkerQuota workerQuota;
+
+    /** A global driver tick can dispatch work for several regions. Charge only
+     * time spent executing on each worker, never the wait for chunk I/O. */
+    static final class WorkerQuota {
+        private final long limit;
+        private final Map<Thread, Long> used = new ConcurrentHashMap<>();
+
+        WorkerQuota(long limit) { this.limit = limit; }
+
+        long remaining() {
+            return Math.max(0, limit - used.getOrDefault(Thread.currentThread(), 0L));
+        }
+
+        void charge(long elapsed) {
+            used.merge(Thread.currentThread(), elapsed, Long::sum);
+        }
+    }
+
+    private long deadline(Map<Thread, Long> deadlines, long nanoBudget) {
+        final long now = System.nanoTime();
+        final long own = deadlines.computeIfAbsent(Thread.currentThread(), thread -> now + nanoBudget);
+        return workerQuota == null ? own : Math.min(own, now + workerQuota.remaining());
+    }
     private volatile boolean done;
     private volatile boolean cancelled;
     private volatile Phase phase;
@@ -195,9 +219,9 @@ public final class RegenTask {
 
     String progressLabel() {
         return switch (phase) {
-            case EVACUATE -> "Moving players to safety";
-            case BLOCKS -> "Restoring blocks " + Math.round(100f * progress()) + "%";
-            case ENTITIES -> "Restoring decorations";
+            case EVACUATE -> "Moving players";
+            case BLOCKS -> "Restoring";
+            case ENTITIES -> "Decorations";
         };
     }
 
@@ -246,6 +270,7 @@ public final class RegenTask {
             if (done) return;
             done = true;
         }
+        workerQuota = null;
         lookahead.clear();
         entitiesByChunk = Map.of();
         snapshot = null;
@@ -286,12 +311,18 @@ public final class RegenTask {
 
     /** The driver dispatches another batch only after the current callback fires. */
     public void applyBatch(final int blockBudget, final long nanoBudget, @NotNull final Runnable onBatchDone) {
+        applyBatch(blockBudget, nanoBudget, null, onBatchDone);
+    }
+
+    void applyBatch(final int blockBudget, final long nanoBudget, @Nullable final WorkerQuota quota,
+                    @NotNull final Runnable onBatchDone) {
         synchronized (this) {
             if (done || cancelled) {
                 onBatchDone.run();
                 return;
             }
             applying = true;
+            workerQuota = quota;
         }
         if (phase == Phase.EVACUATE && spawn != null && !spawnChecked) {
             runRegion(spawn, () -> {
@@ -379,7 +410,7 @@ public final class RegenTask {
         final int stride = singleThreaded ? 1 : Math.clamp(LOCAL_CHUNKS_PER_BATCH / width, 1, 6);
         final Map<Thread, Long> deadlines = new ConcurrentHashMap<>();
         dispatch(ranges(phaseChunk, width, stride, false), start -> {
-            final long deadline = deadlines.computeIfAbsent(Thread.currentThread(), thread -> System.nanoTime() + nanoBudget);
+            final long deadline = deadline(deadlines, nanoBudget);
             final List<CompletableFuture<Void>> moves = new ArrayList<>();
             for (int local = start; local < Math.min(totalChunks, start + stride); local++) {
                 if (cancelled || isFailed() || System.nanoTime() >= deadline) break;
@@ -415,7 +446,7 @@ public final class RegenTask {
         final AtomicInteger remainingChecks = new AtomicInteger(blockBudget);
         final Map<Thread, Long> deadlines = new ConcurrentHashMap<>();
         dispatch(ranges(chunkCursor, width, stride, true), start -> {
-            final long deadline = deadlines.computeIfAbsent(Thread.currentThread(), thread -> System.nanoTime() + nanoBudget);
+            final long deadline = deadline(deadlines, nanoBudget);
             for (int local = start; local < Math.min(totalChunks, start + stride); local++) {
                 if (cancelled || isFailed() || System.nanoTime() >= deadline) break;
                 if (chunkOffsets[local] < 0) continue;
@@ -791,7 +822,17 @@ public final class RegenTask {
             return;
         }
         for (final int local : chunks) {
-            runRegion(chunkLocation(chunkX(local), chunkZ(local)), () -> operation.apply(local), () -> {
+            runRegion(chunkLocation(chunkX(local), chunkZ(local)), () -> {
+                final WorkerQuota quota = workerQuota;
+                if (quota == null) return operation.apply(local);
+                if (quota.remaining() == 0) return CompletableFuture.completedFuture(null);
+                final long start = System.nanoTime();
+                try {
+                    return operation.apply(local);
+                } finally {
+                    quota.charge(System.nanoTime() - start);
+                }
+            }, () -> {
                 if (remaining.decrementAndGet() == 0) completed.run();
             }, lookahead.get(local));
         }
@@ -852,6 +893,7 @@ public final class RegenTask {
     private void completeBatch(final Runnable onBatchDone) {
         try {
             synchronized (this) {
+                workerQuota = null;
                 applying = false;
             }
             if (isFailed() || cancelled) finish();

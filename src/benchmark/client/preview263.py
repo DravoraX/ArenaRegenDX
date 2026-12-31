@@ -35,7 +35,7 @@ def position(x, y, z):
     return struct.pack(">Q", ((x & 0x3ffffff) << 38) | ((z & 0x3ffffff) << 12) | (y & 4095))
 
 
-def run(sock):
+def run(sock, name='ArenaTester', watch=False, walk=False):
     stream = sock.makefile("rb", buffering=0)
     threshold = None
 
@@ -60,8 +60,8 @@ def run(sock):
 
     # Vanilla protocol 777, loopback only, offline player UUID.
     send(0, varint(777) + string("localhost") + struct.pack(">H", 28649) + varint(2))
-    player = uuid.UUID(bytes=hashlib.md5(b"OfflinePlayer:ArenaTester").digest(), version=3)
-    send(0, string("ArenaTester") + player.bytes)
+    player = uuid.UUID(bytes=hashlib.md5(("OfflinePlayer:" + name).encode()).digest(), version=3)
+    send(0, string(name) + player.bytes)
     while True:
         packet, body = receive()
         if packet == 3:
@@ -88,15 +88,22 @@ def run(sock):
         "ardx preview tower", "ardx exclude hide", "setblock -2 80 1 stone",
         "setblock 2 82 2 stone", "ardx wand", "left", "right", "ardx preview tower",
         "ardx create pit", "ardx regen pit", "setblock -2 80 1 glass", "ardx regen pit",
+        "ardx status", "ardx gui",
     ]
     start = time.monotonic()
     tick = 0
     step = 0
     dust = []
     chat = []
-    while time.monotonic() - start < len(commands) + 5:
+    colors = set()
+    menu_open = False
+    menu_content = False
+    loaded = False
+    origin = None
+    steps = 0
+    while watch or time.monotonic() - start < len(commands) + 5:
         elapsed = time.monotonic() - start
-        if step < len(commands) and elapsed >= step + 2:
+        if not watch and step < len(commands) and elapsed >= step + 2:
             command = commands[step]
             if step and commands[step - 1] in ("left", "right", "ardx preview tower"):
                 previous = commands[step - 1]
@@ -115,6 +122,12 @@ def run(sock):
                 send(7, string(command))
             step += 1
         if elapsed >= tick:
+            if walk and origin:
+                x, y, z = origin
+                # Stay on the top layer, pacing along X at about 4 blocks per second.
+                offset = 20 - abs((steps + 100) % 400 - 200) * .2
+                send(30, struct.pack(">dddB", x + offset, y, z, 1))
+                steps += 1
             send(13)
             tick = elapsed + .05
         if not select.select([sock], [], [], .02)[0]:
@@ -122,21 +135,43 @@ def run(sock):
         packet, body = receive()
         if packet == 73:  # acknowledge teleport
             buf = io.BytesIO(body)
-            send(0, varint(read_int(buf)) + buf.read(24) + bytes(8))
-            send(44)
+            teleport_id = read_int(buf)
+            coordinates = buf.read(24)
+            send(0, varint(teleport_id) + coordinates + bytes(8))
+            if not loaded:
+                send(44)
+                loaded = True
+            if watch:
+                pos = struct.unpack(">ddd", coordinates)
+                if walk and pos[1] == 127 and origin is None:
+                    origin = pos
+                print(name, "position", pos, flush=True)
         elif packet == 11:
             send(11, struct.pack(">f", 8.0))
         elif packet == 45:
             send(28, body)
+        elif packet == 60:
+            menu_open = True
+        elif packet == 18 and menu_open:
+            menu_content = "ᴀʀᴇɴᴀꜱ".encode() in body or menu_content
         elif packet == 124:
-            chat.append(body)
+            if not watch:
+                chat.append(body)
         elif packet == 32:
+            if watch and body == b"\x08\x00\rServer closed":
+                return
             raise RuntimeError(body)
-        elif packet == 48 and body[0] == 21:  # DUST, color, scale, flags, coordinates
+        elif not watch and packet == 48 and body[0] == 21:  # DUST, color, scale, flags, coordinates
+            colors.add(body[2:5].hex())
             dust.append(struct.unpack(">ddd", body[11:35]))
     for result in (b"0 applied, 30 skipped", b"1 applied, 29 skipped"):
         if sum(result in message for message in chat) != 1:
             raise AssertionError("Expected one completion message with " + result.decode())
+    print("Palette", sorted(colors), "GUI", menu_open, menu_content)
+    if not {"72f1c1", "79e3ff", "bda9ff"}.issubset(colors):
+        raise AssertionError("Missing corner or outline colors")
+    if not menu_content or not any("ʟɪᴠᴇ ꜱᴛᴀᴛᴜꜱ".encode() in message for message in chat):
+        raise AssertionError("Missing menu or status labels")
     print("PREVIEW_AND_DELTA_PASSED")
 
 

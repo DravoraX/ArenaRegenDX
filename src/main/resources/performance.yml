@@ -39,6 +39,11 @@ nbt-tiles: true
 # chunks they own within the shared budget. Other servers use one worker.
 parallel-chunks: 4
 
+# Folia only. Independent instant resets at least 512 blocks apart can run
+# concurrently. Nearby arenas, ordered effects and spawn transfers stay serial.
+# 1 restores strict serial scheduling. Range 1-4.
+folia-concurrent-arenas: 4
+
 # Show progress above the hotbar. Completion always uses one chat message.
 action-bar-progress: true
 
